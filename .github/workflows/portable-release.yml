@@ -1,0 +1,124 @@
+name: Portable Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kinethera-portable-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private
+    runs-on: windows-2025
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare Rust
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Rust setup failed' }
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain selection failed' }
+          rustc --version
+
+      - name: Restore Rust dependency and build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-msvc-release
+          cache-on-failure: false
+
+      - name: Build, test and download runtime concurrently
+        run: |
+          $root = $PWD.Path
+          $runtime = Start-Job -ArgumentList $root -ScriptBlock {
+            param($root)
+            $ErrorActionPreference = 'Stop'
+            Set-Location -LiteralPath $root
+            & ./setup.ps1 -Parallel
+            Get-ChildItem -LiteralPath runtime -File -Filter '*.zip' | Remove-Item -Force
+          }
+          $scripts = Start-Job -ArgumentList $root -ScriptBlock {
+            param($root)
+            $ErrorActionPreference = 'Stop'
+            Set-Location -LiteralPath $root
+            & ./tests/test-script-logging.ps1
+          }
+          try {
+            cargo fetch --locked
+            if ($LASTEXITCODE -ne 0) { throw 'Cargo fetch failed' }
+            cargo build --release --locked --offline
+            if ($LASTEXITCODE -ne 0) { throw 'Cargo build failed' }
+            cargo test --release --locked --offline
+            if ($LASTEXITCODE -ne 0) { throw 'Cargo tests failed' }
+            while (@(@($runtime,$scripts) | Where-Object State -eq 'Running').Count) {
+              foreach ($job in @($runtime,$scripts)) { Receive-Job -Job $job }
+              Start-Sleep -Seconds 2
+            }
+            foreach ($job in @($runtime,$scripts)) {
+              Receive-Job -Job $job -ErrorAction Stop
+              if ($job.State -ne 'Completed') { throw "Background job failed: $($job.State)" }
+            }
+          } finally {
+            foreach ($job in @($runtime,$scripts)) {
+              if ($job.State -eq 'Running') { Stop-Job -Job $job }
+              Remove-Job -Job $job -Force
+            }
+          }
+
+      - name: Stage and verify portable application
+        run: |
+          if (!(Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'FFmpeg installation failed' }
+          }
+          $ffmpeg = (Get-Command ffmpeg.exe).Source
+          $choco = $env:ChocolateyInstall
+          if ($choco -and $ffmpeg.StartsWith((Join-Path $choco 'bin'), [StringComparison]::OrdinalIgnoreCase)) {
+            $real = Get-ChildItem -LiteralPath (Join-Path $choco 'lib\ffmpeg\tools') -Filter ffmpeg.exe -File -Recurse | Select-Object -First 1
+            if (!$real) { throw 'Could not resolve the FFmpeg executable behind the Chocolatey shim' }
+            $ffmpeg = $real.FullName
+          }
+          $encoders = & $ffmpeg -hide_banner -encoders
+          if ($LASTEXITCODE -ne 0 -or !($encoders -match '\blibx264\b')) { throw 'FFmpeg lacks libx264' }
+          & ./package.ps1 -SkipBuild -ConsumeRuntime -FFmpegPath $ffmpeg
+          & ./verify-package.ps1 -SkipShowcase
+          $package = Join-Path $PWD 'dist\Kinethera'
+          $workspace = Join-Path $package 'workspace'
+          if (Test-Path -LiteralPath $workspace) { Remove-Item -LiteralPath $workspace -Recurse -Force }
+          & $ffmpeg -version | Set-Content -LiteralPath (Join-Path $package 'runtime\ffmpeg-build.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to record FFmpeg provenance' }
+
+      - name: Stream portable archive into private draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/scripts/portable_release.py
+          if ($LASTEXITCODE -ne 0) { throw 'Draft release upload failed' }
+
+      - name: Save diagnostic logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-release-logs
+          path: |
+            logs/
+            validation/packaged/**/result.log
+          if-no-files-found: ignore
+          retention-days: 1

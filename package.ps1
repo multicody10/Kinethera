@@ -1,12 +1,28 @@
-param([string]$Example = 'validation\showcase', [switch]$Verify, [switch]$Audit)
+param([string]$Example = 'validation\showcase', [switch]$Verify, [switch]$Audit, [switch]$SkipBuild, [switch]$ConsumeRuntime, [string]$FFmpegPath)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 . "$PSScriptRoot\script-logging.ps1"
 Initialize-KinetheraLog 'package' $PSScriptRoot
+function Stage-KinetheraRuntime([string]$Source, [string]$Destination) {
+    if ($ConsumeRuntime) {
+        Write-KinetheraLog "Moving $Source into disposable package staging"
+        Move-Item -LiteralPath $Source -Destination $Destination -ErrorAction Stop
+    } elseif (Test-Path -LiteralPath $Source -PathType Container) {
+        Copy-KinetheraDirectory $Source $Destination
+    } else {
+        Copy-KinetheraFile $Source $Destination
+    }
+}
 try {
-    Invoke-KinetheraProcess -Label 'Building release executable' -FilePath (Get-Command cargo.exe).Source -Arguments @('build','--release','--locked','--offline')
+    if ($SkipBuild) {
+        if (!(Test-Path -LiteralPath 'target\release\kinethera.exe' -PathType Leaf)) { throw 'Release executable missing.' }
+        Write-KinetheraLog 'Using existing release executable'
+    } else {
+        Invoke-KinetheraProcess -Label 'Building release executable' -FilePath (Get-Command cargo.exe).Source -Arguments @('build','--release','--locked','--offline')
+    }
     $dest = Join-Path $PSScriptRoot 'dist\Kinethera'
     $rt = Join-Path $dest 'runtime'
+    if ($ConsumeRuntime -and (Test-Path -LiteralPath $dest)) { throw 'ConsumeRuntime requires a fresh destination.' }
     Write-KinetheraLog "Preparing package directory: $dest"
     New-Item -ItemType Directory -Force $rt | Out-Null
     Copy-KinetheraFile 'target\release\kinethera.exe' "$dest\Kinethera.exe"
@@ -16,20 +32,20 @@ try {
     Write-KinetheraLog 'Synchronizing inference runtime and model weights'
     foreach ($pattern in @('*.dll','*.txt','sd-cli.exe','*.gguf','*.safetensors','ljspeech.onnx*')) {
         Get-ChildItem -Path "runtime\$pattern" -File | ForEach-Object {
-            Copy-KinetheraFile $_.FullName (Join-Path $rt $_.Name)
+            Stage-KinetheraRuntime $_.FullName (Join-Path $rt $_.Name)
         }
     }
     foreach ($folder in @('piper','Rhubarb-Lip-Sync-1.14.0-Windows')) {
-        Copy-KinetheraDirectory "runtime\$folder" (Join-Path $rt $folder)
+        Stage-KinetheraRuntime "runtime\$folder" (Join-Path $rt $folder)
     }
     foreach ($folder in @('rife','realesrgan')) {
         if (Test-Path -LiteralPath "runtime\$folder") {
-            Copy-KinetheraDirectory "runtime\$folder" (Join-Path $rt $folder)
+            Stage-KinetheraRuntime "runtime\$folder" (Join-Path $rt $folder)
         } else {
             Write-KinetheraLog "Optional runtime not installed: $folder"
         }
     }
-    $ffmpeg = (Get-Command ffmpeg.exe).Source
+    $ffmpeg = if ($FFmpegPath) { (Resolve-Path -LiteralPath $FFmpegPath).Path } else { (Get-Command ffmpeg.exe).Source }
     Copy-KinetheraFile $ffmpeg "$rt\ffmpeg.exe"
     $license = Join-Path (Split-Path (Split-Path $ffmpeg)) 'LICENSE.txt'
     if (Test-Path -LiteralPath $license) { Copy-KinetheraFile $license "$rt\ffmpeg-license.txt" }
