@@ -89,6 +89,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./setup-quality.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./package.ps1
 ~~~
 
+### Script progress and logs
+
+Setup, optional enhancement installation, packaging and verification print timestamped activity, periodic five-second heartbeats for long external commands, hash checks and archive extraction, and measured copy progress with transfer rate and ETA for large files. Package synchronization skips unchanged files by size and modification timestamp. Each run records its activity and native process output under `logs/`; use these files to diagnose failures. Unmeasurable operations report elapsed time rather than invented completion percentages.
+
 ## Make your first film
 
 1. Select **File → New film**, name your project and save it as a `.kine` file.

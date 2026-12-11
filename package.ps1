@@ -1,44 +1,67 @@
 param([string]$Example = 'validation\showcase', [switch]$Verify)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-cargo build --release --locked --offline
-if ($LASTEXITCODE) { throw 'Build failed' }
-$dest = Join-Path $PSScriptRoot 'dist\Kinethera'
-$rt = Join-Path $dest 'runtime'
-New-Item -ItemType Directory -Force $rt | Out-Null
-Copy-Item -LiteralPath target\release\kinethera.exe -Destination "$dest\Kinethera.exe" -Force
-Copy-Item -LiteralPath README.md,setup.ps1,setup-quality.ps1,verify-package.ps1 -Destination $dest -Force
-foreach ($pattern in @('*.dll','*.txt','sd-cli.exe','*.gguf','*.safetensors','ljspeech.onnx*')) {
-    Get-ChildItem -Path "runtime\$pattern" -File | Copy-Item -Destination $rt -Force
-}
-foreach ($folder in @('piper','Rhubarb-Lip-Sync-1.14.0-Windows')) {
-    Copy-Item -LiteralPath "runtime\$folder" -Destination $rt -Recurse -Force
-}
-foreach ($folder in @('rife','realesrgan')) {
-    if (Test-Path -LiteralPath "runtime\$folder") {
-        Copy-Item -LiteralPath "runtime\$folder" -Destination $rt -Recurse -Force
+. "$PSScriptRoot\script-logging.ps1"
+Initialize-KinetheraLog 'package' $PSScriptRoot
+try {
+    Invoke-KinetheraProcess -Label 'Building release executable' -FilePath (Get-Command cargo.exe).Source -Arguments @('build','--release','--locked','--offline')
+    $dest = Join-Path $PSScriptRoot 'dist\Kinethera'
+    $rt = Join-Path $dest 'runtime'
+    Write-KinetheraLog "Preparing package directory: $dest"
+    New-Item -ItemType Directory -Force $rt | Out-Null
+    Copy-KinetheraFile 'target\release\kinethera.exe' "$dest\Kinethera.exe"
+    foreach ($name in @('README.md','setup.ps1','setup-quality.ps1','verify-package.ps1','script-logging.ps1')) {
+        Copy-KinetheraFile $name (Join-Path $dest $name)
     }
-}
-$ffmpeg = (Get-Command ffmpeg.exe).Source
-Copy-Item -LiteralPath $ffmpeg -Destination $rt -Force
-$license = Join-Path (Split-Path (Split-Path $ffmpeg)) 'LICENSE.txt'
-if (Test-Path $license) { Copy-Item -LiteralPath $license -Destination "$rt\ffmpeg-license.txt" -Force }
-foreach ($file in @('sd-cli.exe','ggml-cuda.dll','ffmpeg.exe','ljspeech.onnx','ljspeech.onnx.json','wan.gguf','umt5.gguf','vae.safetensors','riffusion.safetensors')) {
-    if (!(Test-Path "$rt\$file")) { throw "Missing $file. Run setup.ps1 first." }
-}
-if (Test-Path "$Example\Example.kine") {
-    foreach ($name in @('Example.mp4','media')) {
-        if (!(Test-Path -LiteralPath (Join-Path $Example $name))) { throw "Incomplete showcase: $name" }
+    Write-KinetheraLog 'Synchronizing inference runtime and model weights'
+    foreach ($pattern in @('*.dll','*.txt','sd-cli.exe','*.gguf','*.safetensors','ljspeech.onnx*')) {
+        Get-ChildItem -Path "runtime\$pattern" -File | ForEach-Object {
+            Copy-KinetheraFile $_.FullName (Join-Path $rt $_.Name)
+        }
     }
-    $sample=Join-Path $dest 'Example'
-    New-Item -ItemType Directory -Force $sample | Out-Null
-    Copy-Item -LiteralPath "$Example\Example.kine","$Example\Example.mp4","$Example\media" -Destination $sample -Recurse -Force
-}
-Get-Item "$dest\Kinethera.exe" | Select-Object FullName,Length
-
-if ($Verify) {
-    if (!(Test-Path -LiteralPath "$Example\Example.kine")) {
-        throw 'Showcase missing. Generate it with --showcase before packaging.'
+    foreach ($folder in @('piper','Rhubarb-Lip-Sync-1.14.0-Windows')) {
+        Copy-KinetheraDirectory "runtime\$folder" (Join-Path $rt $folder)
     }
-    & "$PSScriptRoot\verify-package.ps1" -Package $dest
+    foreach ($folder in @('rife','realesrgan')) {
+        if (Test-Path -LiteralPath "runtime\$folder") {
+            Copy-KinetheraDirectory "runtime\$folder" (Join-Path $rt $folder)
+        } else {
+            Write-KinetheraLog "Optional runtime not installed: $folder"
+        }
+    }
+    $ffmpeg = (Get-Command ffmpeg.exe).Source
+    Copy-KinetheraFile $ffmpeg "$rt\ffmpeg.exe"
+    $license = Join-Path (Split-Path (Split-Path $ffmpeg)) 'LICENSE.txt'
+    if (Test-Path -LiteralPath $license) { Copy-KinetheraFile $license "$rt\ffmpeg-license.txt" }
+    Write-KinetheraLog 'Checking required runtime files'
+    foreach ($file in @('sd-cli.exe','ggml-cuda.dll','ffmpeg.exe','ljspeech.onnx','ljspeech.onnx.json','wan.gguf','umt5.gguf','vae.safetensors','riffusion.safetensors')) {
+        if (!(Test-Path -LiteralPath "$rt\$file" -PathType Leaf) -or (Get-Item -LiteralPath "$rt\$file").Length -eq 0) {
+            throw "Missing or empty $file. Run setup.ps1 first."
+        }
+        Write-KinetheraLog "Found $file"
+    }
+    if (Test-Path -LiteralPath "$Example\Example.kine") {
+        Write-KinetheraLog 'Bundling showcase film and media'
+        foreach ($name in @('Example.mp4','media')) {
+            if (!(Test-Path -LiteralPath (Join-Path $Example $name))) { throw "Incomplete showcase: $name" }
+        }
+        $sample = Join-Path $dest 'Example'
+        New-Item -ItemType Directory -Force $sample | Out-Null
+        Copy-KinetheraFile "$Example\Example.kine" "$sample\Example.kine"
+        Copy-KinetheraFile "$Example\Example.mp4" "$sample\Example.mp4"
+        Copy-KinetheraDirectory "$Example\media" "$sample\media"
+    } else {
+        Write-KinetheraLog 'No local showcase; skipping optional example'
+    }
+    if ($Verify) {
+        if (!(Test-Path -LiteralPath "$Example\Example.kine")) {
+            throw 'Showcase missing. Generate it with --showcase before packaging.'
+        }
+        Write-KinetheraLog 'Starting packaged application verification'
+        & "$PSScriptRoot\verify-package.ps1" -Package $dest
+    }
+    Write-KinetheraLog "Packaging complete: $dest\Kinethera.exe ($(Format-KinetheraSize (Get-Item -LiteralPath "$dest\Kinethera.exe").Length))"
+} catch {
+    Write-KinetheraLog "FAILED: $_"
+    throw
 }

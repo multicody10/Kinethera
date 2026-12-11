@@ -4,6 +4,9 @@ param(
     [switch]$SkipShowcase
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\script-logging.ps1"
+Initialize-KinetheraLog 'verify-package' $PSScriptRoot
+try {
 $Package = (Resolve-Path -LiteralPath $Package).Path
 $Output = [IO.Path]::GetFullPath($Output)
 $exe = Join-Path $Package 'Kinethera.exe'
@@ -17,33 +20,38 @@ $required = @(
     'runtime\Rhubarb-Lip-Sync-1.14.0-Windows\rhubarb.exe'
 )
 if (!$SkipShowcase) { $required += @('Example\Example.kine', 'Example\Example.mp4') }
+Write-KinetheraLog "Verifying package at $Package"
 foreach ($name in $required) {
     $file = Get-Item -LiteralPath (Join-Path $Package $name) -ErrorAction Stop
     if ($file.PSIsContainer -or $file.Length -eq 0) { throw "Invalid package file: $name" }
+    Write-KinetheraLog "Found $name ($(Format-KinetheraSize $file.Length))"
 }
 $run = Join-Path $Output ([guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $run -Force | Out-Null
 function Test-Film([string]$Path) {
     $file = Get-Item -LiteralPath $Path -ErrorAction Stop
     if ($file.Length -eq 0) { throw "Empty video: $Path" }
-    & (Join-Path $runtime 'ffmpeg.exe') -nostdin -hide_banner -loglevel error -xerror -i $Path -map '0:v:0' -map '0:a:0' -f null -
-    if ($LASTEXITCODE -ne 0) { throw "Video decode failed: $Path" }
+    Invoke-KinetheraProcess -Label "Decoding $Path" -FilePath (Join-Path $runtime 'ffmpeg.exe') -Arguments @('-nostdin','-hide_banner','-loglevel','error','-stats','-xerror','-i',$Path,'-map','0:v:0','-map','0:a:0','-f','null','-')
 }
 function Test-Mode([string]$Mode, [string]$Name) {
     $dir = Join-Path $run $Name
     New-Item -ItemType Directory -Path $dir | Out-Null
-    $process = Start-Process -FilePath $exe -ArgumentList @($Mode, ('"' + $dir + '"')) -WorkingDirectory $run -Wait -PassThru
+    Invoke-KinetheraProcess -Label "Running $Mode" -FilePath $exe -Arguments @($Mode,$dir) -WorkingDirectory $run -ProgressPath (Join-Path $dir 'progress.log')
     $log = Join-Path $dir 'result.log'
-    if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $log) -or (Get-Content -LiteralPath $log -Raw).Trim() -ne 'Ok(())') {
-        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
-        throw "$Mode failed (exit $($process.ExitCode)). See $dir"
+    if (!(Test-Path -LiteralPath $log) -or (Get-Content -LiteralPath $log -Raw).Trim() -ne 'Ok(())') {
+        if (Test-Path -LiteralPath $log) { Write-KinetheraLog (Get-Content -LiteralPath $log -Raw) }
+        throw "$Mode failed. See $dir"
     }
     Test-Film (Join-Path $dir 'Example.mp4')
-    Write-Host "$Mode passed"
+    Write-KinetheraLog "$Mode passed"
 }
 Test-Mode '--verify' 'smoke'
 if (!$SkipShowcase) {
     Test-Film (Join-Path $Package 'Example\Example.mp4')
     Test-Mode '--verify-package' 'showcase'
 }
-Write-Host "Package verification passed. Results: $run"
+Write-KinetheraLog "Package verification passed. Results: $run"
+} catch {
+    Write-KinetheraLog "FAILED: $_"
+    throw
+}
