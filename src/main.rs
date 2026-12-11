@@ -58,13 +58,55 @@ fn verify(e: Engine, dir: PathBuf, mode: &str) -> Result<()> {
     let _ = progress.join();
     Ok(())
 }
+fn verify_package(e: Engine, dir: PathBuf) -> Result<()> {
+    use anyhow::{ensure, Context};
+    let example = e.runtime.parent().context("Missing package root")?.join("Example");
+    let root = example.canonicalize().context("Bundled example is missing")?;
+    let film = Film::load(&example.join("Example.kine"))?;
+    // Refuse links back to the developer's original workspace.
+    for asset in film.cast.iter().map(|a| &a.image).chain(
+        film.shots.iter().flat_map(|s| {
+            [&s.still, &s.clip, &s.voice, &s.audio].into_iter().flatten()
+        }),
+    ) {
+        let path = asset.canonicalize()
+            .with_context(|| format!("Missing bundled media: {}", asset.display()))?;
+        ensure!(path.starts_with(&root), "External example media: {}", asset.display());
+    }
+    ensure!(film.shots.iter().any(|s| s.clip.is_some()), "Missing showcase video");
+    ensure!(film.shots.iter().any(|s| s.voice.is_some() && !s.cues.is_empty()),
+        "Missing showcase speech or lip sync");
+    ensure!(film.shots.iter().any(|s| s.audio.is_some()), "Missing showcase soundtrack");
+    let (tx, rx) = mpsc::channel();
+    let job = e.job(Arc::new(AtomicBool::new(false)), tx)?;
+    let path = dir.join("progress.log");
+    let progress = std::thread::spawn(move || {
+        for msg in rx {
+            let _ = fs::write(&path, msg);
+        }
+    });
+    let result = render::export(&e, &job, &film, &dir.join("Example.mp4"));
+    drop(job);
+    let _ = progress.join();
+    result
+}
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args.len() == 3
-        && ["--verify", "--text-test", "--image-test", "--showcase"].contains(&args[1].as_str())
+        && ["--verify", "--text-test", "--image-test", "--showcase", "--verify-package"]
+            .contains(&args[1].as_str())
     {
         let dir = PathBuf::from(&args[2]);
-        let r = Engine::discover().and_then(|e| verify(e, dir.clone(), &args[1]));
+        let r = fs::create_dir_all(&dir)
+            .map_err(anyhow::Error::from)
+            .and_then(|_| Engine::discover())
+            .and_then(|e| {
+                if args[1] == "--verify-package" {
+                    verify_package(e, std::path::absolute(&dir)?)
+                } else {
+                    verify(e, dir.clone(), &args[1])
+                }
+            });
         let _ = fs::write(dir.join("result.log"), format!("{r:?}"));
         if r.is_err() {
             std::process::exit(1)

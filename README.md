@@ -27,6 +27,18 @@ cargo build --release --offline
 
 The package is written to dist\Kinethera. Run the executable with --verify and a fresh output folder for speech, animation, project round trip and MP4 checks. Use --text-test or --image-test to also generate a Wan shot. Use --showcase validation\showcase before packaging to include an example with Wan, Piper, Rhubarb and Riffusion. These modes write result.log inside the chosen folder. Wait for the process to exit. The application is a Windows GUI executable.
 
+### Finish and verify an existing local build
+
+If setup and showcase generation have already completed, reuse those files rather than downloading the runtime again. Run from the repository root:
+
+~~~powershell
+.\package.ps1 -Verify
+~~~
+
+This rebuilds the executable, bundles the existing runtime and showcase, then starts the packaged executable from a different working directory. It verifies speech and lip sync, project save/load, bundled showcase media containment, export, and full audio/video decoding with bundled FFmpeg. The tests do not regenerate Wan or Riffusion; use the generation modes above on suitable hardware to test inference. To recheck an already updated package without rebuilding, run `.\verify-package.ps1` (or supply `-Package` with a different folder). `-SkipShowcase` permits testing a package without a generated showcase, but does not validate that example.
+
+Generated `runtime`, `target`, `dist`, `workspace` and `validation` directories are intentionally ignored by Git. A source checkout does not contain a prebuilt offline package. Preserve your local runtime and showcase; follow setup and packaging instructions to reconstruct them on another machine. Do not commit the model weights or publish a bundled release without reviewing redistribution terms.
+
 ## Runtime sources and terms
 
 The editor uses independent local command line processes. See setup.ps1 for pinned checksums and exact download locations. Review each upstream license before redistribution or commercial use. This local package includes third party binaries and model weights with separate terms.
