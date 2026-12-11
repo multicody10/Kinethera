@@ -2,6 +2,9 @@
 
 Kinethera is a Rust film editor for Windows x64. Start Kinethera.exe from a writable folder. Keep runtime beside the executable. Inference, preview, saving and export run locally. No account or network connection is required after setup.
 
+<img width="1920" height="1032" alt="Kinethera__Local_filmmaking_studio_Qgf0BZpz3J" src="https://github.com/user-attachments/assets/3d37ccab-f2ad-491b-8340-45828d93c5c1" />
+
+
 ## First film
 
 1. Press Space to preview the example. Use File to start a new film, open a project, or return to the example. Save with Ctrl+S. File → Collect project and media creates a separate copy with its linked media for transport.
