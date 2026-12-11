@@ -248,6 +248,10 @@ Kinethera runs independent local inference and media processing executables. Rev
 | Sound | [Riffusion v1](https://huggingface.co/riffusion/riffusion-model-v1), [FP16 weights](https://huggingface.co/webui/riffusion-model-v1); CreativeML Open RAIL M |
 | Speech | [Piper](https://github.com/rhasspy/piper/releases/tag/2023.11.14-2), [LJSpeech voice model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/high/MODEL_CARD) |
 | Lip sync | [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync/releases/tag/v1.14.0) |
-| Media | [FFmpeg](https://ffmpeg.org/legal.html); bundled build GPL v3 or later |
+| Media | [FFmpeg](https://ffmpeg.org/legal.html); license varies by actual build configuration; GPL-enabled builds require GPL compliance |
 
 See `setup.ps1` and `setup-quality.ps1` for exact download locations and runtime configuration.
+
+### Redistribution and license audit
+
+Local portable packages are not automatically cleared for redistribution. See [third party notices](THIRD_PARTY_NOTICES.md) and the [redistribution audit](compliance/REDISTRIBUTION_AUDIT.md). Run `.\package.ps1 -Audit` to collect target-specific dependency license records, discovered notices, exact package hashes and FFmpeg build configuration under `validation/`. The audit collects evidence; it does not certify redistribution permission. Until review is complete, publish reviewed source rather than full portable binaries or model bundles.

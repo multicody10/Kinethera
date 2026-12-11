@@ -1,4 +1,4 @@
-param([string]$Example = 'validation\showcase', [switch]$Verify)
+param([string]$Example = 'validation\showcase', [switch]$Verify, [switch]$Audit)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 . "$PSScriptRoot\script-logging.ps1"
@@ -10,7 +10,7 @@ try {
     Write-KinetheraLog "Preparing package directory: $dest"
     New-Item -ItemType Directory -Force $rt | Out-Null
     Copy-KinetheraFile 'target\release\kinethera.exe' "$dest\Kinethera.exe"
-    foreach ($name in @('README.md','LICENSE','setup.ps1','setup-quality.ps1','verify-package.ps1','script-logging.ps1')) {
+    foreach ($name in @('README.md','LICENSE','THIRD_PARTY_NOTICES.md','CHANGELOG.md','setup.ps1','setup-quality.ps1','verify-package.ps1','script-logging.ps1')) {
         Copy-KinetheraFile $name (Join-Path $dest $name)
     }
     Write-KinetheraLog 'Synchronizing inference runtime and model weights'
@@ -60,6 +60,12 @@ try {
         Write-KinetheraLog 'Starting packaged application verification'
         & "$PSScriptRoot\verify-package.ps1" -Package $dest
     }
+    Copy-KinetheraFile 'compliance\REDISTRIBUTION_AUDIT.md' (Join-Path $dest 'REDISTRIBUTION_AUDIT.md')
+    if ($Audit) {
+        Write-KinetheraLog 'Collecting redistribution audit evidence (not release approval)'
+        & "$PSScriptRoot\audit-licenses.ps1" -Package $dest
+    }
+    Write-KinetheraLog 'LOCAL BUILD ONLY: public redistribution requires artifact-specific license review.'
     Write-KinetheraLog "Packaging complete: $dest\Kinethera.exe ($(Format-KinetheraSize (Get-Item -LiteralPath "$dest\Kinethera.exe").Length))"
 } catch {
     Write-KinetheraLog "FAILED: $_"

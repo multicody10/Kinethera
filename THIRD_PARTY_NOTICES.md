@@ -37,8 +37,8 @@ Transitive crates, bundled fonts (including those enabled through eframe), and p
 | Runtime file | Source / terms |
 | --- | --- |
 | wan.gguf | [QuantStack Wan2.2-TI2V-5B Q4_K_M](https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF), a conversion of [Wan-AI Wan2.2-TI2V-5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B); Apache-2.0 as declared by the model publisher. |
-| umt5.gguf | [city96 UMT5 XXL encoder Q4_K_M](https://huggingface.co/city96/umt5-xxl-encoder-gguf), derived from [Google UMT5 XXL](https://huggingface.co/google/umt5-xxl); consult both model cards and license terms. |
-| vae.safetensors | [Comfy-Org Wan 2.2 repackaged VAE](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged); consult the repackager and original Wan model terms. |
+| umt5.gguf | [city96 UMT5 XXL encoder Q4_K_M](https://huggingface.co/city96/umt5-xxl-encoder-gguf), derived from [Google UMT5 XXL](https://huggingface.co/google/umt5-xxl); both publisher model cards declare Apache-2.0. |
+| vae.safetensors | [Comfy-Org Wan 2.2 repackaged VAE](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged); repackager declares Apache-2.0; preserve applicable original notices. |
 | riffusion.safetensors | [webui Riffusion FP16 conversion](https://huggingface.co/webui/riffusion-model-v1), derived from [Riffusion v1](https://huggingface.co/riffusion/riffusion-model-v1); CreativeML Open RAIL M, including its use and redistribution conditions. |
 | ljspeech.onnx and ljspeech.onnx.json | [Piper LJSpeech high voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/high); repository declares MIT; the [voice model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/high/MODEL_CARD) identifies the dataset as public domain. Check voice-specific terms for any replacement voice. |
 | Optional RIFE and Real-ESRGAN weights | Included in the optional archives listed above; verify actual model files and applicable licenses separately from inference engine code. |
@@ -54,6 +54,6 @@ The core setup script specifies SHA-256 hashes for its downloads. Optional enhan
 - Verify that the selected CUDA runtime files may be redistributed under the applicable NVIDIA terms.
 - Include this inventory and the complete required license materials in the distributed package. Review any included example media, images, recordings and other assets for redistribution rights.
 
-The current packaging script does not automatically collect all of these materials. A source repository and a locally assembled package are not equivalent to a cleared public binary release.
+The packaging script includes this inventory and the redistribution audit, but does not automatically collect all required materials. Run `package.ps1 -Audit` or `audit-licenses.ps1` from a source checkout to collect local evidence. See [the audit and release checklist](compliance/REDISTRIBUTION_AUDIT.md). A source repository and a locally assembled package are not equivalent to a cleared public binary release.
 
 Generated films are not automatically covered by the AGPL merely because Kinethera was used to create them. Model terms, input media rights and other applicable rights remain relevant.

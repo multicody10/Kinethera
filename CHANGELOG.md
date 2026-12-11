@@ -20,6 +20,8 @@ Initial 0.1.0 development cycle. No GitHub release has been published as of 2026
 - Portable packaging, showcase generation and package verification.
 - GNU AGPL v3 licensing, third party notices, contribution guidelines, security policy and issue templates.
 
+- Locked dependency inventory, redistribution audit and optional local license evidence collection during packaging.
+
 ### Changed
 
 - Improved motion duration matching, transition handling and generation quality pipeline.
@@ -32,6 +34,7 @@ Initial 0.1.0 development cycle. No GitHub release has been published as of 2026
 ### Fixed
 
 - Avoided treating VAE initialization as final decoding.
+- Include third party notices and redistribution status in portable builds.
 - Improved decoding status and structured progress handling.
 - Enabled verification directly from the portable package.
 - Improved verification progress formatting and stage ETA reporting.
