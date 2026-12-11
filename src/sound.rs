@@ -219,7 +219,7 @@ pub fn generate(
     if !cpu {
         cmd.arg("--max-vram").arg(budget.to_string());
     }
-    j.run_inference(&mut cmd, 36)?;
+    j.run_inference(&mut cmd, 36, &e.work)?;
     let path = j.dir.join("riffusion.wav");
     invert(&image::open(spec)?.into_luma8(), seed, j, &path)?;
     Ok(path)

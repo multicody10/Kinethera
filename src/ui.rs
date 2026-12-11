@@ -145,6 +145,14 @@ fn clipped(s: &str, n: usize) -> String {
         s.into()
     }
 }
+fn historical_decode_eta(estimate: DecodeEstimate, elapsed: Duration) -> String {
+    let remaining = estimate.seconds - elapsed.as_secs_f64();
+    if remaining > 0.0 {
+        format!("~{} remaining (historical decode + finalization, {} run(s))", duration_text(remaining), estimate.samples)
+    } else {
+        "Historical estimate exceeded; waiting for measurable progress".into()
+    }
+}
 enum Done {
     Shot(Box<Shot>),
     Export(PathBuf),
@@ -156,6 +164,7 @@ struct Running {
     start: Instant,
     title: &'static str,
     progress: Option<(StageProgress, Instant)>,
+    decode_estimate: Option<DecodeEstimate>,
     stage_start: Instant,
     stage: String,
 }
@@ -313,6 +322,7 @@ impl Studio {
             start: Instant::now(),
             title,
             progress: None,
+            decode_estimate: None,
             stage_start: Instant::now(),
             stage: "Starting".into(),
         });
@@ -322,8 +332,13 @@ impl Studio {
         if let Some(t) = &mut self.task {
             ctx.request_repaint_after(Duration::from_millis(120));
             for msg in t.status.try_iter() {
+                if let Some(estimate) = DecodeEstimate::from_status(&msg) {
+                    t.decode_estimate = Some(estimate);
+                    continue;
+                }
                 if let Some(p) = StageProgress::from_status(&msg) {
                     if t.stage != p.stage {
+                        t.decode_estimate = None;
                         t.stage_start = Instant::now();
                         t.stage = p.stage.clone();
                     }
@@ -335,6 +350,7 @@ impl Studio {
                         t.stage = msg.clone();
                     }
                     t.progress = None;
+                    t.decode_estimate = None;
                     self.message = msg;
                 }
             }
@@ -1551,20 +1567,27 @@ impl eframe::App for Studio {
                         }
                         if p.unit == "steps" && p.seconds_per_unit > 0.0 {
                             ui.label(format!("{:.2} s/step", p.seconds_per_unit));
+                        } else if p.unit == "tiles" && p.seconds_per_unit > 0.0 {
+                            ui.label(format!("{:.2} s/tile (mean)", p.seconds_per_unit));
                         } else if p.unit == "frames" && p.seconds_per_unit > 0.0 {
                             ui.label(format!("{:.1} frames/s", 1.0 / p.seconds_per_unit));
                         }
                         let remaining = p.remaining() - observed.elapsed().as_secs_f64();
                         let eta = if p.done == p.total {
-                            "Stage complete; finalization may follow".into()
+                            if p.unit == "tiles" { "Tile pass complete; finalization may follow".into() }
+                            else { "Stage complete; finalization may follow".into() }
                         } else if p.done == 0 || p.seconds_per_unit <= 0.0 {
-                            "Estimating remaining time".into()
+                            if let Some(estimate) = t.decode_estimate {
+                                historical_decode_eta(estimate, t.stage_start.elapsed())
+                            } else { "Estimating remaining time".into() }
                         } else if remaining <= 0.0 {
                             "Recalculating after next update".into()
                         } else {
                             format!("~{} remaining in this stage", duration_text(remaining))
                         };
                         ui.label(RichText::new(eta).color(SUB));
+                    } else if let Some(estimate) = t.decode_estimate {
+                        ui.label(RichText::new(historical_decode_eta(estimate, t.stage_start.elapsed())).color(SUB));
                     } else {
                         ui.label(RichText::new("ETA unavailable until measurable progress is reported").color(SUB));
                     }

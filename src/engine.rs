@@ -3,6 +3,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
+    hash::{Hash, Hasher},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -170,6 +171,105 @@ impl StageProgress {
         (self.total - self.done) as f64 * self.seconds_per_unit
     }
 }
+const DECODING_STAGE: &str = "Decoding model output";
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DecodeEstimate {
+    pub seconds: f64,
+    pub samples: u32,
+}
+impl DecodeEstimate {
+    pub fn from_status(status: &str) -> Option<Self> {
+        let estimate: Self = serde_json::from_str(status.strip_prefix("decode-estimate:")?).ok()?;
+        (estimate.seconds.is_finite() && estimate.seconds > 0.0 && estimate.samples > 0).then_some(estimate)
+    }
+    fn status(self) -> Option<String> {
+        serde_json::to_string(&self).ok().map(|s| format!("decode-estimate:{s}"))
+    }
+    fn update(previous: Option<Self>, seconds: f64) -> Self {
+        let samples = previous.map_or(1, |p| p.samples.saturating_add(1));
+        let weight = 1.0 / f64::from(samples.min(5));
+        Self { seconds: previous.map_or(seconds, |p| p.seconds * (1.0 - weight) + seconds * weight), samples }
+    }
+}
+
+struct DecodeHistory {
+    path: PathBuf,
+    estimate: Option<DecodeEstimate>,
+}
+impl DecodeHistory {
+    fn new(work: &Path, command: &Command) -> Self {
+        // Local configuration key: never persist prompts, seeds, input or output paths.
+        // All other options (including backend, model, dimensions, frames, VRAM and tiling)
+        // participate. Changing the executable invalidates old estimates.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        "decode-history-v1".hash(&mut hasher);
+        std::env::var_os("COMPUTERNAME").hash(&mut hasher);
+        command.get_program().hash(&mut hasher);
+        if let Ok(meta) = fs::metadata(command.get_program()) {
+            meta.len().hash(&mut hasher);
+            meta.modified().ok().hash(&mut hasher);
+        }
+        let mut args = command.get_args();
+        while let Some(arg) = args.next() {
+            if matches!(arg.to_str(), Some("-p" | "-n" | "-s" | "-o" | "-i")) {
+                args.next();
+            } else {
+                arg.hash(&mut hasher);
+            }
+        }
+        let path = work.join("decoding-history").join(format!("{:016x}.json", hasher.finish()));
+        let estimate = fs::read_to_string(&path).ok()
+            .and_then(|s| DecodeEstimate::from_status(&format!("decode-estimate:{s}")));
+        Self { path, estimate }
+    }
+    fn save(&self, seconds: f64) {
+        if !seconds.is_finite() || seconds <= 0.0 { return; }
+        let estimate = DecodeEstimate::update(self.estimate, seconds);
+        // Best effort: timing history must never cause a generation to fail.
+        if let (Some(parent), Ok(json)) = (self.path.parent(), serde_json::to_vec(&estimate)) {
+            if fs::create_dir_all(parent).is_ok() {
+                let _ = fs::write(&self.path, json);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct DecodeTiles {
+    total: usize,
+    done: usize,
+    seconds: f64,
+}
+impl DecodeTiles {
+    fn begin(&mut self, total: usize) -> Option<StageProgress> {
+        if total == 0 { return None; }
+        *self = Self { total, ..Self::default() };
+        Some(self.progress())
+    }
+    fn record(&mut self, p: SamplingProgress) -> Option<StageProgress> {
+        // Require the explicit tile-count log: other backend iteration bars
+        // must not masquerade as decoding, even during a decode stage.
+        if self.total != p.total || p.done <= self.done { return None; }
+        self.seconds += p.seconds_per_step * (p.done - self.done) as f64;
+        self.done = p.done;
+        Some(self.progress())
+    }
+    fn progress(&self) -> StageProgress {
+        StageProgress {
+            stage: DECODING_STAGE.into(), done: self.done, total: self.total,
+            unit: "tiles".into(),
+            seconds_per_unit: if self.done == 0 { 0.0 } else { self.seconds / self.done as f64 },
+        }
+    }
+}
+
+fn decode_tile_count(line: &str) -> Option<usize> {
+    let (_, suffix) = line.rsplit_once("processing ")?;
+    let count = suffix.trim().strip_suffix(" tiles")?.parse::<usize>().ok()?;
+    (count > 0).then_some(count)
+}
+
 #[derive(Clone, Copy)]
 enum LogMode {
     Sampling(usize),
@@ -205,6 +305,9 @@ struct InferenceLog {
     reported: usize,
     sampling: bool,
     decoding: bool,
+    decode_started: Option<Instant>,
+    decode_tiles: DecodeTiles,
+    decode_history: Option<DecodeHistory>,
     last: Option<String>,
 }
 impl InferenceLog {
@@ -259,17 +362,35 @@ impl InferenceLog {
             LogMode::Sampling(_) => {}
         }
         let lower = line.to_ascii_lowercase();
-        let message = if let Some(p) = SamplingProgress::parse(line) {
-            // VAE tiles can also use s/it. Do not count them as denoising.
-            if !matches!(self.mode, LogMode::Sampling(steps) if steps == p.total) || self.decoding {
+        let message = if self.sampling && lower.contains("decod") && (lower.contains("vae") || lower.contains("latent") || lower.contains("video") || lower.contains("image")) {
+            self.sampling = false;
+            self.decoding = true;
+            self.decode_started = Some(Instant::now());
+            if let Some(status) = self.decode_history.as_ref().and_then(|h| h.estimate).and_then(DecodeEstimate::status) {
+                job.status(DECODING_STAGE);
+                job.status(status);
+                self.last = Some(DECODING_STAGE.into());
+                return;
+            }
+            DECODING_STAGE.into()
+        } else if self.decoding {
+            if let Some(total) = decode_tile_count(&lower) {
+                // A retry can choose a different tile layout; start a fresh pass.
+                if let Some(p) = self.decode_tiles.begin(total) {
+                    job.stage_progress(&p);
+                }
+            } else if let Some(p) = SamplingProgress::parse(line) {
+                if let Some(p) = self.decode_tiles.record(p) {
+                    job.stage_progress(&p);
+                }
+            }
+            return;
+        } else if let Some(p) = SamplingProgress::parse(line) {
+            if !matches!(self.mode, LogMode::Sampling(steps) if steps == p.total) {
                 return;
             }
             self.sampling = true;
             p.message()
-        } else if self.sampling && lower.contains("decod") && (lower.contains("vae") || lower.contains("latent") || lower.contains("video") || lower.contains("image")) {
-            self.sampling = false;
-            self.decoding = true;
-            "Decoding model output".into()
         } else if lower.contains("sampling") && !lower.contains("sampling method") && !lower.contains("sampling_method") {
             if self.sampling || self.decoding { return; }
             "Starting denoising / first step".into()
@@ -304,7 +425,10 @@ impl Job {
             stage: stage.into(), done, total, unit: unit.into(),
             seconds_per_unit: if done == 0 { 0.0 } else { elapsed.as_secs_f64() / done as f64 },
         };
-        if let Ok(json) = serde_json::to_string(&p) {
+        self.stage_progress(&p);
+    }
+    fn stage_progress(&self, p: &StageProgress) {
+        if let Ok(json) = serde_json::to_string(p) {
             self.status(format!("progress:{json}"));
         }
     }
@@ -313,19 +437,20 @@ impl Job {
         Ok(())
     }
     pub fn run(&self, c: &mut Command, input: Option<&str>) -> Result<()> {
-        self.run_inner(c, input, None, None)
+        self.run_inner(c, input, None, None, None)
     }
-    pub fn run_inference(&self, c: &mut Command, steps: usize) -> Result<()> {
-        self.run_inner(c, None, Some(LogMode::Sampling(steps)), None)
+    pub fn run_inference(&self, c: &mut Command, steps: usize, work: &Path) -> Result<()> {
+        let history = DecodeHistory::new(work, c);
+        self.run_inner(c, None, Some(LogMode::Sampling(steps)), None, Some(history))
     }
     pub fn run_media(&self, c: &mut Command, stage: &'static str) -> Result<()> {
-        self.run_inner(c, None, Some(LogMode::Media(stage)), None)
+        self.run_inner(c, None, Some(LogMode::Media(stage)), None, None)
     }
     fn run_frames(&self, c: &mut Command, output: &Path, total: usize, stage: &str) -> Result<()> {
-        self.run_inner(c, None, None, Some((output, total, stage)))
+        self.run_inner(c, None, None, Some((output, total, stage)), None)
     }
     fn run_inner(&self, c: &mut Command, input: Option<&str>, mode: Option<LogMode>,
-        frame_progress: Option<(&Path, usize, &str)>) -> Result<()> {
+        frame_progress: Option<(&Path, usize, &str)>, decode_history: Option<DecodeHistory>) -> Result<()> {
         self.check()?;
         let log = self.dir.join(format!(
             "{}.log",
@@ -337,7 +462,8 @@ impl Job {
         let f = File::create(&log)?;
         let mut tracker = mode.and_then(|mode| {
             File::open(&log).ok().map(|reader| InferenceLog {
-                reader, line: Vec::new(), mode, started: Instant::now(), duration: None, reported: 0, sampling: false, decoding: false, last: None,
+                reader, line: Vec::new(), mode, started: Instant::now(), duration: None, reported: 0, sampling: false, decoding: false,
+                decode_started: None, decode_tiles: DecodeTiles::default(), decode_history, last: None,
             })
         });
         let mut child = c
@@ -392,6 +518,13 @@ impl Job {
                         String::from_utf8_lossy(&b).trim(),
                         log.display()
                     )
+                }
+                if !self.cancel.load(Ordering::Relaxed) {
+                    if let Some(tracker) = &tracker {
+                        if let (Some(start), Some(history)) = (tracker.decode_started, &tracker.decode_history) {
+                            history.save(start.elapsed().as_secs_f64());
+                        }
+                    }
                 }
                 return Ok(());
             }
@@ -612,7 +745,7 @@ impl VideoModel for Wan {
             v.steps,
             if v.cpu { "CPU" } else { "CUDA" }
         ));
-        j.run_inference(&mut c, v.steps)?;
+        j.run_inference(&mut c, v.steps, &e.work)?;
         ensure!(out.is_file(), "Wan returned no clip");
         Ok(out)
     }
@@ -935,7 +1068,39 @@ pub fn speech(
 
 #[cfg(test)]
 mod progress_tests {
-    use super::{lip_progress, media_duration, SamplingProgress, StageProgress};
+    use super::{decode_tile_count, lip_progress, media_duration, DecodeEstimate, DecodeTiles, SamplingProgress, StageProgress};
+
+    #[test]
+    fn measures_decode_tiles_and_retries() {
+        assert_eq!(decode_tile_count("[VERBOSE] processing 6 tiles"), Some(6));
+        assert_eq!(decode_tile_count("processing 0 tiles"), None);
+        assert_eq!(decode_tile_count("processing 6 steps"), None);
+        let mut tiles = DecodeTiles::default();
+        let first = SamplingProgress::parse("|| 1/6 - 8.00s/it").unwrap();
+        assert!(tiles.record(first).is_none());
+        let start = tiles.begin(6).unwrap();
+        assert_eq!((start.done, start.total, start.seconds_per_unit), (0, 6, 0.0));
+        let progress = tiles.record(first).unwrap();
+        assert_eq!((progress.done, progress.total, progress.unit.as_str()), (1, 6, "tiles"));
+        assert_eq!(progress.remaining(), 40.0);
+        assert!(tiles.record(first).is_none());
+        assert!(tiles.record(SamplingProgress::parse("|| 2/20 - 5.00s/it").unwrap()).is_none());
+        let next = tiles.record(SamplingProgress::parse("|| 2/6 - 12.00s/it").unwrap()).unwrap();
+        assert_eq!(next.seconds_per_unit, 10.0);
+        assert_eq!(next.remaining(), 40.0);
+        let retry = tiles.begin(9).unwrap();
+        assert_eq!((retry.done, retry.total), (0, 9));
+    }
+
+    #[test]
+    fn historical_decode_estimate_is_validated_and_smoothed() {
+        let first = DecodeEstimate::update(None, 60.0);
+        let second = DecodeEstimate::update(Some(first), 80.0);
+        assert_eq!((second.seconds, second.samples), (70.0, 2));
+        assert_eq!(DecodeEstimate::from_status(&second.status().unwrap()).unwrap().seconds, 70.0);
+        assert!(DecodeEstimate::from_status(r#"decode-estimate:{"seconds":0,"samples":1}"#).is_none());
+        assert!(DecodeEstimate::from_status(r#"decode-estimate:{"seconds":12,"samples":0}"#).is_none());
+    }
 
     #[test]
     fn parses_media_and_lip_sync() {
