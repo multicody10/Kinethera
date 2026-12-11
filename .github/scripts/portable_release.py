@@ -97,6 +97,20 @@ class SplitZip:
             self.file = None
 
 
+def write_package(output, package):
+    with zipfile.ZipFile(output, "w", allowZip64=True,
+                         compression=zipfile.ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as archive:
+        for path in sorted(package.rglob("*")):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(package.parent).as_posix()
+            print(f"Archiving {relative}", flush=True)
+            method = (zipfile.ZIP_STORED if path.suffix.lower() in
+                      {".gguf", ".safetensors", ".onnx", ".zip", ".mp4"}
+                      else zipfile.ZIP_DEFLATED)
+            archive.write(path, relative, compress_type=method, compresslevel=1)
+
+
 def main():
     package = Path("dist/Kinethera")
     if not (package / "Kinethera.exe").is_file():
@@ -129,17 +143,7 @@ def main():
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 output = SplitZip(root, name, tag, pool)
                 try:
-                    with zipfile.ZipFile(output, "w", allowZip64=True,
-                                         compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
-                        for path in sorted(package.rglob("*")):
-                            if not path.is_file():
-                                continue
-                            relative = path.relative_to(package.parent).as_posix()
-                            print(f"Archiving {relative}", flush=True)
-                            method = (zipfile.ZIP_STORED if path.suffix.lower() in
-                                      {".gguf", ".safetensors", ".onnx", ".zip", ".mp4"}
-                                      else zipfile.ZIP_DEFLATED)
-                            archive.write(path, relative, compress_type=method, compresslevel=1)
+                    write_package(output, package)
                     manifest = output.finish()
                 finally:
                     output.abort()

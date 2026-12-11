@@ -35,6 +35,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test portable archive writer
+        run: |
+          python .github/scripts/test_portable_release.py
+          if ($LASTEXITCODE -ne 0) { throw 'Portable archive regression tests failed' }
+
       - name: Prepare Rust
         run: |
           rustup update stable --no-self-update
