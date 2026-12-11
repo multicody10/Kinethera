@@ -213,6 +213,7 @@ impl DecodeHistory {
         let mut args = command.get_args();
         while let Some(arg) = args.next() {
             if matches!(arg.to_str(), Some("-p" | "-n" | "-s" | "-o" | "-i")) {
+                arg.hash(&mut hasher);
                 args.next();
             } else {
                 arg.hash(&mut hasher);
@@ -1049,7 +1050,7 @@ pub fn speech(
     c.args(["--machineReadable", "-r", "phonetic", "-f", "json", "-o"])
         .arg(&data)
         .arg(&wav);
-    j.run_inner(&mut c, None, Some(LogMode::LipSync), None)?;
+    j.run_inner(&mut c, None, Some(LogMode::LipSync), None, None)?;
     j.status("Applying dialogue and mouth cues");
     #[derive(serde::Deserialize)]
     struct Data {
