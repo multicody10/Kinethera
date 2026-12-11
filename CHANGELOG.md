@@ -35,6 +35,8 @@ Initial 0.1.0 development cycle. No GitHub release has been published as of 2026
 
 ### Fixed
 
+- Added an English Wan negative prompt option and local Windows CJK font fallback to prevent missing Chinese glyphs in the editor.
+
 - Fixed false native-process failures caused by unavailable exit codes in the PowerShell wrapper; reduced console progress noise and recover checksum-valid completed partial downloads.
 
 - Avoided treating VAE initialization as final decoding.

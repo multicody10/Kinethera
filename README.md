@@ -133,7 +133,7 @@ Balanced is the default. The Backend reference profile adapts the [pinned stable
 
 Source playback defaults to 24 FPS. Selecting 12 FPS slows playback of the generated frames; optional RIFE then interpolates to the 24 FPS timeline. FPS does not itself increase the spatial detail of the model. Use 49 or 97/121 frames for longer native motion. CPU weight offloading and a 256-pixel spatial VAE tile are enabled by default (temporal tiling is optional). Offloading may increase RAM usage and latency.
 
-Advanced controls include sampler, scheduler, flow shift, guidance, seed, VAE tiling, VRAM budget and CPU offloading. Alternative samplers/schedulers are experimental; the pinned backend does not list UniPC. The official Wan negative prompt is available in the Negative prompt panel.
+Advanced controls include sampler, scheduler, flow shift, guidance, seed, VAE tiling, VRAM budget and CPU offloading. Alternative samplers/schedulers are experimental; the pinned backend does not list UniPC. The Negative prompt panel offers an English translation and the original Chinese Wan negative prompt. Kinethera uses an installed Windows CJK font as a fallback when available, without redistributing fonts. The English option remains readable even when no Chinese font is installed.
 
 #### Higher precision models
 

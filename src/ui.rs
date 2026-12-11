@@ -27,6 +27,29 @@ const MINT: Color32 = Color32::from_rgb(104, 228, 192);
 const VIOLET: Color32 = Color32::from_rgb(176, 151, 249);
 const GOLD: Color32 = Color32::from_rgb(240, 176, 109);
 const PINK: Color32 = Color32::from_rgb(246, 125, 139);
+fn install_font_fallback(ctx: &eg::Context) {
+    // Load an existing Windows font locally; no bundled fonts or downloads.
+    let Some(root) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")) else {
+        return;
+    };
+    let dir = PathBuf::from(root).join("Fonts");
+    let mut fonts = FontDefinitions::default();
+    for name in ["msyh.ttc", "simsun.ttc", "simhei.ttf", "Deng.ttf", "msjh.ttc"] {
+        if let Ok(bytes) = std::fs::read(dir.join(name)) {
+            // Ignore empty or obviously invalid font files.
+            if bytes.len() < 12 || !matches!(&bytes[..4], b"ttcf" | b"\x00\x01\x00\x00" | b"OTTO") {
+                continue;
+            }
+            let key = "windows-cjk-fallback".to_owned();
+            fonts.font_data.insert(key.clone(), Arc::new(FontData::from_owned(bytes)));
+            for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                fonts.families.entry(family).or_default().push(key.clone());
+            }
+            ctx.set_fonts(fonts);
+            break;
+        }
+    }
+}
 fn skin(ctx: &eg::Context) {
     let mut s = Style {
         visuals: Visuals::dark(),
@@ -720,7 +743,14 @@ impl Studio {
             );
         }
         ui.collapsing("Negative prompt", |ui| {
-            if ui.small_button("Use official Wan negative prompt").clicked() { s.negative = WAN_NEGATIVE.into(); }
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Wan negative prompt (English)").on_hover_text("English translation of the official Wan negative prompt").clicked() {
+                    s.negative = WAN_NEGATIVE_EN.into();
+                }
+                if ui.small_button("Official Chinese").on_hover_text("Original Wan prompt, unchanged. Chinese display requires an installed CJK font.").clicked() {
+                    s.negative = WAN_NEGATIVE_ZH.into();
+                }
+            });
             ui.add(
                 TextEdit::multiline(&mut s.negative)
                     .desired_rows(2)
@@ -1640,6 +1670,7 @@ pub fn launch(e: Engine) -> Result<()> {
         "Kinethera | Local filmmaking studio",
         options,
         Box::new(move |cc| {
+            install_font_fallback(&cc.egui_ctx);
             skin(&cc.egui_ctx);
             Ok(Box::new(studio))
         }),

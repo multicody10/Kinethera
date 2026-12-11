@@ -460,7 +460,8 @@ pub const WAN_ENCODERS: [(&str, &str); 2] = [("Q4_K_M", "umt5.gguf"), ("Q8_0", "
 pub const WAN_SAMPLERS: [&str; 5] = ["euler", "heun", "dpm++2m", "res_multistep", "ipndm"];
 pub const WAN_SCHEDULERS: [&str; 3] = ["auto", "discrete", "simple"];
 pub const WAN_LENGTHS: [usize; 8] = [5, 13, 25, 33, 49, 81, 97, 121];
-pub const WAN_NEGATIVE: &str = "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走";
+pub const WAN_NEGATIVE_ZH: &str = "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走";
+pub const WAN_NEGATIVE_EN: &str = "Oversaturated colors, overexposure, static imagery, blurred details, subtitles, stylized artwork, paintings, still frames, overall gray tones, worst quality, low quality, JPEG artifacts, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, malformed, disfigured, deformed limbs, fused fingers, motionless scenes, cluttered background, three legs, crowded background, walking backward";
 impl Video {
     pub fn timeline_frames(&self) -> usize {
         self.frames * FPS / self.native_fps
