@@ -56,7 +56,7 @@ function Format-KinetheraDownload([long]$Bytes, [double]$Rate, [string]$Meter) {
     if ($Meter -match '^\s*(\d{1,3})\s+\S+\s+\d{1,3}\s+\S+\s+\d{1,3}\s+\S+') {
         $progress = "$($Matches[1])% | "
         $fields = $Meter.Trim() -split '\s+'
-        if ($fields.Count -eq 12 -and $fields[10] -match '^\d{1,3}:\d{2}(:\d{2})?) {
+        if ($fields.Count -eq 12 -and $fields[10] -match '^\d{1,3}:\d{2}(:\d{2})?$') {
             $eta = " | ETA $($fields[10])"
         }
     }
