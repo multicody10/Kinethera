@@ -1,6 +1,24 @@
 # Windows PowerShell 5.1 smoke tests; no models or network required.
 $ErrorActionPreference = 'Stop'
-. (Join-Path (Split-Path $PSScriptRoot -Parent) 'script-logging.ps1')
+$repoRoot = Split-Path $PSScriptRoot -Parent
+# Parse all tracked script entry points before running any native processes.
+$scripts = @(Get-ChildItem -LiteralPath $repoRoot -File -Filter '*.ps1')
+$scripts += @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.ps1')
+foreach ($scriptFile in $scripts) {
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptFile.FullName, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count -gt 0) {
+        throw ("Syntax errors in {0}: {1}" -f $scriptFile.Name, (($parseErrors | ForEach-Object { $_.Message }) -join '; '))
+    }
+    if ($scriptFile.Name -eq 'script-logging.ps1') {
+        $definitions = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
+        $duplicates = @($definitions | Group-Object Name | Where-Object Count -gt 1)
+        if ($duplicates.Count -gt 0) { throw 'Duplicate logging helper functions' }
+    }
+}
+Write-Host 'All PowerShell scripts parsed successfully'
+. (Join-Path $repoRoot 'script-logging.ps1')
 $root = Join-Path ([IO.Path]::GetTempPath()) ("kinethera-log-tests-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
 try {
