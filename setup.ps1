@@ -1,4 +1,4 @@
-param([switch]$NoVideo,[switch]$AudioModelOnly)
+param([switch]$NoVideo,[switch]$AudioModelOnly,[switch]$WanQ6,[switch]$WanQ8,[switch]$EncoderQ8)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\script-logging.ps1"
 Initialize-KinetheraLog 'setup' $PSScriptRoot
@@ -20,6 +20,14 @@ function Get-KinetheraFile($url,$name,$sha) {
 try {
 $gh = 'https://github.com'
 $hf = 'https://huggingface.co'
+# Optional, independent downloads; preserve the original Q4 models.
+if ($WanQ6 -or $WanQ8 -or $EncoderQ8) {
+    if ($WanQ6) { Get-KinetheraFile "$hf/QuantStack/Wan2.2-TI2V-5B-GGUF/resolve/57437632ddd08bdcbd1508c866aa22e126ed51d2/Wan2.2-TI2V-5B-Q6_K.gguf" wan-q6.gguf 355f6bee35c4c6cbd0f275112619fe8ac6f7b9b067b885723667b3bde29497c3 }
+    if ($WanQ8) { Get-KinetheraFile "$hf/QuantStack/Wan2.2-TI2V-5B-GGUF/resolve/874a2a30dfd02a6e3c91a4d097bdcf0a6ff66219/Wan2.2-TI2V-5B-Q8_0.gguf" wan-q8.gguf 57bece983817ab2f957546683bb670f13be7d99022d45674840cd999a050ea8f }
+    if ($EncoderQ8) { Get-KinetheraFile "$hf/city96/umt5-xxl-encoder-gguf/resolve/986f6ea1e12ecd8fe3d3e6f72bfe90775892cb6c/umt5-xxl-encoder-Q8_0.gguf" umt5-q8.gguf 2521d4de0bf9e1cc6549866463ceae85e4ec3239bc6063f7488810be39033bbc }
+    Write-KinetheraLog 'Optional model setup complete. Run package.ps1 to synchronize the runtime.'
+    return
+}
 $sd = "$gh/leejet/stable-diffusion.cpp/releases/download/master-1221-9e2415c"
 $voice = "$hf/rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/high/en_US-ljspeech-high.onnx"
 if (!$NoVideo -or $AudioModelOnly) {

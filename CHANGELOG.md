@@ -10,6 +10,8 @@ Initial 0.1.0 development cycle. No GitHub release has been published as of 2026
 
 ### Added
 
+- Configurable Wan diffusion and text encoder precision, optional checksum-pinned Q6/Q8 downloads, backend and 720p reference profiles, sampling and memory controls, and exact local inference diagnostics.
+
 - Native Rust Windows desktop filmmaking application with local inference and project persistence.
 - Wan 2.2 TI2V 5B text-to-video and image-to-video generation, quality presets and seed, guidance and memory settings.
 - Storyboard and timeline editing, reusable character portraits, camera movement, trims, fades, preview and undo/redo.

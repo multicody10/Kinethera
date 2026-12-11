@@ -12,7 +12,7 @@ Kinethera combines generative video, neural image enhancement, speech synthesis,
 
 | Capability | Implementation |
 | --- | --- |
-| Text and image to video | Wan 2.2 TI2V 5B, quantized Q4_K_M |
+| Text and image to video | Wan 2.2 TI2V 5B, Q4_K_M with optional Q6_K / Q8_0 |
 | Video continuation | Sequential image-conditioned generation from the preceding final frame |
 | Motion interpolation | Optional RIFE v4.6, native 12 FPS to 24 FPS |
 | Neural super resolution | Optional Real-ESRGAN x4 with tiled processing |
@@ -113,16 +113,37 @@ Describe the subject, action, camera movement, environment and lighting. Use a r
 
 ## Generation quality
 
-| Preset | Native resolution | Frames at 12 FPS | Approx. duration | Steps |
-| --- | ---: | ---: | ---: | ---: |
-| Draft | 256 × 160 | 13 | 1.08 s | 12 |
-| Balanced | 448 × 256 | 25 | 2.08 s | 30 |
-| Cinema | 640 × 352 | 49 | 4.08 s | 40 |
-| Maximum | 832 × 480 | 49 | 4.08 s | 50 |
+| Preset | Native resolution | Frames at 24 FPS | Approx. duration | Steps | CFG | Shift |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Draft | 256 × 160 | 13 | 0.54 s | 12 | 5 | 3 |
+| Balanced | 640 × 352 | 33 | 1.38 s | 30 | 6 | 3 |
+| Cinema | 832 × 480 | 49 | 2.04 s | 40 | 6 | 3 |
+| Backend reference | 832 × 480 | 33 | 1.38 s | 50 | 6 | 3 |
+| 720p reference | 1280 × 704 | 121 | 5.04 s | 50 | 5 | 5 |
 
-**Balanced** is the default and recommended starting point for an 8 GB GPU. Draft is intended for quick pipeline checks, not final production. Use Cinema or Maximum where hardware permits, and reduce resolution or frame count if inference runs out of memory.
+Balanced is the default. The Backend reference profile adapts the [pinned stable-diffusion.cpp Wan 5B example](https://github.com/leejet/stable-diffusion.cpp/blob/9e2415c/docs/models/wan.md#wan22-ti2v-5b) to landscape with a fixed step count. The 720p reference profile approximates the [official Wan configuration](https://github.com/Wan-Video/Wan2.2/blob/main/wan/configs/wan_ti2v_5B.py); it still uses Euler and the selected quantized weights, not official UniPC/BF16 inference. It is very demanding and may exceed available RAM or VRAM.
 
-Advanced settings include seed, guidance, CPU mode, a configurable VRAM budget and optional character conditioning. The default guidance is 5.0. A higher sampling step count increases compute time and does not guarantee better results.
+Source playback defaults to 24 FPS. Selecting 12 FPS slows playback of the generated frames; optional RIFE then interpolates to the 24 FPS timeline. FPS does not itself increase the spatial detail of the model. Use 49 or 97/121 frames for longer native motion. CPU weight offloading and a 256-pixel spatial VAE tile are enabled by default (temporal tiling is optional). Offloading may increase RAM usage and latency.
+
+Advanced controls include sampler, scheduler, flow shift, guidance, seed, VAE tiling, VRAM budget and CPU offloading. Alternative samplers/schedulers are experimental; the pinned backend does not list UniPC. The official Wan negative prompt is available in the Negative prompt panel.
+
+#### Higher precision models
+
+Optional downloads keep existing weights intact. From the source checkout:
+
+~~~powershell
+.\setup.ps1 -WanQ6
+# Optional alternatives, larger downloads:
+.\setup.ps1 -WanQ8
+.\setup.ps1 -EncoderQ8
+.\package.ps1
+~~~
+
+Q6_K Wan is approximately 4.21 GB, Q8_0 Wan 5.4 GB, and Q8_0 UMT5 6.04 GB. Each download uses an upstream revision and SHA-256. Choose installed weights in Create; no automatic downloads occur. Start with Q6_K plus the existing Q4 encoder on 16 GB RAM before trying the much larger encoder. Quality and memory use remain unbenchmarked on specific hardware.
+
+#### Controlled quality comparisons
+
+Select Backend reference, keep seed and prompt fixed, disable enhancement and automatic continuation, and compare Q4 against Q6 or Q8 at the same resolution. Each Wan job stores its untouched `wan.avi`, `wan-inference.json` (exact CLI arguments including prompt, seed, model paths and input settings) and backend log in the workspace. Compare the raw AVI with the editor export before attributing quality loss to inference. These files may contain private prompts or local paths; review before sharing.
 
 ### Motion and enhancement pipeline
 
@@ -140,7 +161,7 @@ flowchart LR
 
 - **Continuation:** additional Wan segments use the preceding final frame as a reference. The original take is preserved until the operation succeeds. This is image conditioning, not full temporal continuation.
 - **Duration matching:** automatic continuation generates more motion when dialogue is longer than the source clip. Without it, motion retiming distributes available frames across the shot. Disable Fit motion to retain the original final-frame hold behavior.
-- **Interpolation:** RIFE synthesizes intermediate frames instead of merely duplicating native frames.
+- **Interpolation:** At 12 FPS, RIFE synthesizes intermediate frames instead of merely duplicating native frames. At 24 FPS it is bypassed.
 - **Super resolution:** Real-ESRGAN uses the general x4 model with 128-pixel tiles. Stored enhanced frames are capped at 1920 × 1080. Upscaling cannot recover all missing detail and may introduce artifacts or temporal flicker.
 - **Transitions:** use Export → Apply soft transitions to all shots for short fades through black, or Restore hard cuts.
 

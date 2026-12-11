@@ -36,8 +36,8 @@ Transitive crates, bundled fonts (including those enabled through eframe), and p
 
 | Runtime file | Source / terms |
 | --- | --- |
-| wan.gguf | [QuantStack Wan2.2-TI2V-5B Q4_K_M](https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF), a conversion of [Wan-AI Wan2.2-TI2V-5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B); Apache-2.0 as declared by the model publisher. |
-| umt5.gguf | [city96 UMT5 XXL encoder Q4_K_M](https://huggingface.co/city96/umt5-xxl-encoder-gguf), derived from [Google UMT5 XXL](https://huggingface.co/google/umt5-xxl); both publisher model cards declare Apache-2.0. |
+| wan.gguf; optional wan-q6.gguf and wan-q8.gguf | [QuantStack Wan2.2-TI2V-5B GGUF](https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF), a conversion of [Wan-AI Wan2.2-TI2V-5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B); Apache-2.0 as declared by the model publisher. |
+| umt5.gguf; optional umt5-q8.gguf | [city96 UMT5 XXL encoder GGUF](https://huggingface.co/city96/umt5-xxl-encoder-gguf), derived from [Google UMT5 XXL](https://huggingface.co/google/umt5-xxl); both publisher model cards declare Apache-2.0. |
 | vae.safetensors | [Comfy-Org Wan 2.2 repackaged VAE](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged); repackager declares Apache-2.0; preserve applicable original notices. |
 | riffusion.safetensors | [webui Riffusion FP16 conversion](https://huggingface.co/webui/riffusion-model-v1), derived from [Riffusion v1](https://huggingface.co/riffusion/riffusion-model-v1); CreativeML Open RAIL M, including its use and redistribution conditions. |
 | ljspeech.onnx and ljspeech.onnx.json | [Piper LJSpeech high voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/high); repository declares MIT; the [voice model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/high/MODEL_CARD) identifies the dataset as public domain. Check voice-specific terms for any replacement voice. |

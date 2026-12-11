@@ -720,6 +720,7 @@ impl Studio {
             );
         }
         ui.collapsing("Negative prompt", |ui| {
+            if ui.small_button("Use official Wan negative prompt").clicked() { s.negative = WAN_NEGATIVE.into(); }
             ui.add(
                 TextEdit::multiline(&mut s.negative)
                     .desired_rows(2)
@@ -732,15 +733,13 @@ impl Studio {
             ui.colored_label(MINT, "•");
             ui.label("Wan 2.2 TI2V");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.colored_label(SUB, "5B   /   Q4_K_M");
+                ui.colored_label(SUB, format!("5B / {}", WAN_MODELS[self.video.model].0));
             });
         });
         ui.horizontal_wrapped(|ui| {
-            for (name, quality, frames, steps) in [("Draft", 0, 13, 12), ("Balanced", 1, 25, 30), ("Cinema", 2, 49, 40), ("Maximum", 3, 49, 50)] {
-                if ui.small_button(name).clicked() {
-                    self.video.quality = quality;
-                    self.video.frames = frames;
-                    self.video.steps = steps;
+            for (i, name) in ["Draft", "Balanced", "Cinema", "Backend reference", "720p reference"].iter().enumerate() {
+                if ui.small_button(*name).clicked() {
+                    self.video.profile(i);
                 }
             }
         });
@@ -754,33 +753,73 @@ impl Studio {
                     ui.selectable_value(&mut self.video.quality, i, format!("{w} × {h}"));
                 }
             });
+        ComboBox::from_label("Diffusion weights")
+            .selected_text(WAN_MODELS[self.video.model].0)
+            .show_ui(ui, |ui| {
+                for (i, (name, path)) in WAN_MODELS.iter().enumerate() {
+                    ui.add_enabled_ui(self.e.runtime.join(path).is_file(), |ui| {
+                        ui.selectable_value(&mut self.video.model, i, *name);
+                    });
+                }
+            });
+        ComboBox::from_label("Text encoder")
+            .selected_text(WAN_ENCODERS[self.video.encoder].0)
+            .show_ui(ui, |ui| {
+                for (i, (name, path)) in WAN_ENCODERS.iter().enumerate() {
+                    ui.add_enabled_ui(self.e.runtime.join(path).is_file(), |ui| {
+                        ui.selectable_value(&mut self.video.encoder, i, *name);
+                    });
+                }
+            });
         ui.horizontal(|ui| {
             ui.label("Length");
             ComboBox::from_id_salt("genlength")
                 .selected_text(format!("{} frames", self.video.frames))
                 .show_ui(ui, |ui| {
-                    for n in [5, 13, 25, 49, 81] {
+                    let fps = self.video.native_fps as f32;
+                    for n in WAN_LENGTHS {
                         ui.selectable_value(
                             &mut self.video.frames,
                             n,
-                            format!("{:.1}s   /   {n} frames", n as f32 / 12.),
+                            format!("{:.1}s   /   {n} frames", n as f32 / fps),
                         );
                     }
                 });
         });
+        ComboBox::from_label("Source playback FPS")
+            .selected_text(self.video.native_fps.to_string())
+            .show_ui(ui, |ui| {
+                for fps in [12, 24] {
+                    ui.selectable_value(&mut self.video.native_fps, fps, fps.to_string());
+                }
+            });
+        label(ui, "24 FPS matches Wan playback; 12 FPS slows motion for RIFE.");
         ui.add(Slider::new(&mut self.video.steps, 2..=50).text("Steps"));
         ui.collapsing("Advanced settings",|ui|{
             ui.horizontal(|ui|{ui.label("Seed");ui.add(DragValue::new(&mut s.seed));});
             ui.add(Slider::new(&mut self.video.cfg,1.0..=9.).text("Guidance"));
+            ui.add(Slider::new(&mut self.video.flow_shift,1.0..=10.).text("Flow shift"));
+            ComboBox::from_label("Sampler").selected_text(WAN_SAMPLERS[self.video.sampler]).show_ui(ui, |ui| {
+                for (i, name) in WAN_SAMPLERS.iter().enumerate() { ui.selectable_value(&mut self.video.sampler, i, *name); }
+            });
+            ComboBox::from_label("Scheduler").selected_text(WAN_SCHEDULERS[self.video.scheduler]).show_ui(ui, |ui| {
+                for (i, name) in WAN_SCHEDULERS.iter().enumerate() { ui.selectable_value(&mut self.video.scheduler, i, *name); }
+            });
+            ui.checkbox(&mut self.video.offload, "CPU weight offloading");
+            ComboBox::from_label("VAE tile").selected_text(format!("{} px", self.video.vae_tile)).show_ui(ui, |ui| {
+                for n in [128, 256, 512] { ui.selectable_value(&mut self.video.vae_tile, n, format!("{n} px")); }
+            });
+            ui.checkbox(&mut self.video.temporal_tiling, "Temporal VAE tiling");
+            label(ui, "Advanced sampler and tile settings are experimental.");
             ui.add(Slider::new(&mut self.video.budget,3.0..=7.).text("GiB VRAM"));
             ui.checkbox(&mut self.video.cpu,"Use CPU only");
             ui.checkbox(&mut self.video.include_actor,"Condition on the selected character").on_hover_text("Adds the character description. Image mode also includes its portrait in the reference frame.");
         });
         ui.checkbox(&mut self.video.auto_extend, "AI extend to match dialogue")
             .on_hover_text("Additional Wan segments are generated from the previous final frame. This can be slow.");
-        if !self.e.rife_ready() { self.video.interpolate = false; }
+        if !self.e.rife_ready() || self.video.native_fps == FPS { self.video.interpolate = false; }
         if !self.e.upscale_ready() || self.video.cpu { self.video.upscale = false; }
-        ui.add_enabled_ui(self.e.rife_ready(), |ui| {
+        ui.add_enabled_ui(self.e.rife_ready() && self.video.native_fps == 12, |ui| {
             ui.checkbox(&mut self.video.interpolate, "RIFE motion interpolation");
         });
         ui.add_enabled_ui(self.e.upscale_ready() && !self.video.cpu, |ui| {
@@ -807,7 +846,7 @@ impl Studio {
                 let mut s = p.shots[self.idx].clone();
                 let v = self.video.clone();
                 let available = s.source_frames.saturating_sub(s.trim);
-                let target = if s.frames > available { s.frames } else { s.frames.saturating_add(v.frames * 2).min(1440) };
+                let target = if s.frames > available { s.frames } else { s.frames.saturating_add(v.timeline_frames()).min(1440) };
                 self.launch("Continue video take", move |e, j| {
                     continue_take(e, j, &p, &mut s, &v, target)?;
                     if v.upscale { upscale_take(e, &j.subjob("enhancement")?, &mut s)?; }

@@ -418,25 +418,94 @@ pub struct Video {
     pub interpolate: bool,
     pub upscale: bool,
     pub auto_extend: bool,
+    pub model: usize,
+    pub encoder: usize,
+    pub sampler: usize,
+    pub scheduler: usize,
+    pub flow_shift: f32,
+    pub native_fps: usize,
+    pub offload: bool,
+    pub vae_tile: usize,
+    pub temporal_tiling: bool,
 }
 impl Default for Video {
     fn default() -> Self {
         Self {
             mode: 0,
-            quality: 1,
-            frames: 25,
+            quality: 2,
+            frames: 33,
             steps: 30,
-            cfg: 5.,
+            cfg: 6.,
             cpu: false,
             budget: 5.5,
             include_actor: false,
             interpolate: false,
             upscale: false,
             auto_extend: true,
+            model: 0,
+            encoder: 0,
+            sampler: 0,
+            scheduler: 0,
+            flow_shift: 3.,
+            native_fps: 24,
+            offload: true,
+            vae_tile: 256,
+            temporal_tiling: false,
         }
     }
 }
-pub const GEN_SIZES: [(u32, u32); 4] = [(256, 160), (448, 256), (640, 352), (832, 480)];
+pub const GEN_SIZES: [(u32, u32); 5] = [(256, 160), (448, 256), (640, 352), (832, 480), (1280, 704)];
+pub const WAN_MODELS: [(&str, &str); 3] = [("Q4_K_M", "wan.gguf"), ("Q6_K", "wan-q6.gguf"), ("Q8_0", "wan-q8.gguf")];
+pub const WAN_ENCODERS: [(&str, &str); 2] = [("Q4_K_M", "umt5.gguf"), ("Q8_0", "umt5-q8.gguf")];
+pub const WAN_SAMPLERS: [&str; 5] = ["euler", "heun", "dpm++2m", "res_multistep", "ipndm"];
+pub const WAN_SCHEDULERS: [&str; 3] = ["auto", "discrete", "simple"];
+pub const WAN_LENGTHS: [usize; 8] = [5, 13, 25, 33, 49, 81, 97, 121];
+pub const WAN_NEGATIVE: &str = "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走";
+impl Video {
+    pub fn timeline_frames(&self) -> usize {
+        self.frames * FPS / self.native_fps
+    }
+    pub fn boundary_frames(&self) -> usize {
+        FPS / self.native_fps
+    }
+    pub fn profile(&mut self, profile: usize) {
+        // These profiles are starting points, not benchmarked quality guarantees.
+        let (quality, frames, steps, cfg, shift) = match profile {
+            0 => (0, 13, 12, 5., 3.),
+            1 => (2, 33, 30, 6., 3.),
+            2 => (3, 49, 40, 6., 3.),
+            3 => (3, 33, 50, 6., 3.),
+            _ => (4, 121, 50, 5., 5.),
+        };
+        self.quality = quality;
+        self.frames = frames;
+        self.steps = steps;
+        self.cfg = cfg;
+        self.flow_shift = shift;
+        self.sampler = 0;
+        self.scheduler = 0;
+        self.native_fps = 24;
+        self.offload = true;
+        self.interpolate = false;
+        if profile == 3 || profile == 4 {
+            self.upscale = false;
+            self.auto_extend = false;
+        }
+    }
+    fn validate(&self, e: &Engine) -> Result<()> {
+        ensure!(self.quality < GEN_SIZES.len() && self.model < WAN_MODELS.len()
+            && self.encoder < WAN_ENCODERS.len() && self.sampler < WAN_SAMPLERS.len()
+            && self.scheduler < WAN_SCHEDULERS.len(), "Invalid Wan configuration");
+        ensure!(matches!(self.native_fps, 12 | 24) && WAN_LENGTHS.contains(&self.frames)
+            && (2..=50).contains(&self.steps) && (1.0..=9.0).contains(&self.cfg)
+            && (1.0..=10.0).contains(&self.flow_shift)
+            && matches!(self.vae_tile, 128 | 256 | 512), "Invalid Wan sampling parameters");
+        for name in [WAN_MODELS[self.model].1, WAN_ENCODERS[self.encoder].1, "vae.safetensors", "sd-cli.exe"] {
+            ensure!(e.runtime.join(name).is_file(), "Missing {name}. Run setup.ps1 with the appropriate model option.");
+        }
+        Ok(())
+    }
+}
 pub trait VideoModel {
     fn generate(&self, e: &Engine, j: &Job, p: &Film, index: usize, v: &Video) -> Result<PathBuf>;
 }
@@ -447,6 +516,7 @@ impl VideoModel for Wan {
             e.ready(),
             "Wan files are missing. Run setup.ps1 in the application folder."
         );
+        v.validate(e)?;
         let s = &p.shots[index];
         ensure!(!s.prompt.trim().is_empty(), "Enter a video prompt");
         let (w, h) = GEN_SIZES[v.quality];
@@ -462,11 +532,11 @@ impl VideoModel for Wan {
         c.arg("-M")
             .arg("vid_gen")
             .arg("--diffusion-model")
-            .arg(e.runtime.join("wan.gguf"))
+            .arg(e.runtime.join(WAN_MODELS[v.model].1))
             .arg("--vae")
             .arg(e.runtime.join("vae.safetensors"))
             .arg("--t5xxl")
-            .arg(e.runtime.join("umt5.gguf"))
+            .arg(e.runtime.join(WAN_ENCODERS[v.encoder].1))
             .args([
                 "--backend",
                 if v.cpu { "cpu" } else { "cuda0" },
@@ -475,11 +545,14 @@ impl VideoModel for Wan {
                 "--batched-cfg",
                 "off",
                 "--flow-shift",
-                "5",
+                &v.flow_shift.to_string(),
                 "--sampling-method",
-                "euler",
+                WAN_SAMPLERS[v.sampler],
                 "--fps",
-                "12",
+                &v.native_fps.to_string(),
+                "--vae-tile-size",
+                &format!("{0}x{0}", v.vae_tile),
+                "-v",
             ])
             .arg("-W")
             .arg(w.to_string())
@@ -499,8 +572,15 @@ impl VideoModel for Wan {
             .arg(&s.negative)
             .arg("-o")
             .arg(&out);
+        if v.scheduler != 0 {
+            c.arg("--scheduler").arg(WAN_SCHEDULERS[v.scheduler]);
+        }
+        if v.temporal_tiling {
+            c.args(["--temporal-tiling", "--extra-tiling-args", "temporal_tile_frames=4,temporal_decode_frames=1"]);
+        }
         if !v.cpu {
             c.arg("--max-vram").arg(v.budget.to_string());
+            if v.offload { c.arg("--offload-to-cpu"); }
         }
         if v.mode == 1 {
             ensure!(s.still.is_some(), "Choose a reference image first");
@@ -516,6 +596,15 @@ impl VideoModel for Wan {
             img.save(&init)?;
             c.arg("-i").arg(init);
         }
+        // Preserve the exact invocation, prompts, seed, input and model paths locally.
+        let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        fs::write(j.dir.join("wan-inference.json"), serde_json::to_vec_pretty(&serde_json::json!({
+            "backend_commit": "9e2415c", "program": c.get_program().to_string_lossy(),
+            "arguments": args, "resolution": [w, h], "frames": v.frames,
+            "output_fps": v.native_fps, "steps": v.steps, "seed": s.seed,
+            "model": WAN_MODELS[v.model].0, "encoder": WAN_ENCODERS[v.encoder].0,
+            "interpolation": v.interpolate && v.native_fps == 12, "upscale": v.upscale
+        }))?)?;
         j.status(format!(
             "Initializing Wan 2.2   /   {} frames   /   {} steps   /   {}",
             v.frames,
@@ -613,7 +702,7 @@ pub fn upscale_take(e: &Engine, j: &Job, s: &mut Shot) -> Result<()> {
 }
 
 fn import_generated(e: &Engine, j: &Job, path: &Path, s: &mut Shot, v: &Video) -> Result<()> {
-    if !v.interpolate {
+    if !v.interpolate || v.native_fps == FPS {
         return import_video(e, j, path, s);
     }
     ensure!(e.rife_ready(), "Install optional RIFE via setup-quality.ps1");
@@ -699,8 +788,9 @@ pub fn continue_take(e: &Engine, j: &Job, film: &Film, s: &mut Shot, v: &Video, 
         }
         reference.prompt.push_str(", continuous motion, same scene, consistent composition and lighting");
         let need = target - count;
-        cfg.frames = [5, 13, 25, 49, 81].into_iter()
-            .find(|n| n * 2 > need).unwrap_or(81).min(v.frames.max(5));
+        let ratio = FPS / v.native_fps;
+        cfg.frames = WAN_LENGTHS.into_iter()
+            .find(|n| (n - 1) * ratio >= need).unwrap_or(121).min(v.frames.max(5));
         let mut context = film.clone();
         context.shots = vec![reference.clone()];
         let video = Wan.generate(e, &part, &context, 0, &cfg)?;
@@ -709,9 +799,10 @@ pub fn continue_take(e: &Engine, j: &Job, film: &Film, s: &mut Shot, v: &Video, 
             upscale_take(e, &part.subjob("continuation-enhance")?, &mut reference)?;
         }
         let dir = reference.clip.context("Missing continuation frames")?;
-        ensure!(reference.source_frames > 2, "Continuation returned too few frames");
-        // Drop the first 12 fps source frame (two timeline frames).
-        for i in 2..reference.source_frames {
+        let skip = cfg.boundary_frames();
+        ensure!(reference.source_frames > skip, "Continuation returned too few frames");
+        // Drop the conditioning frame, accounting for the source playback rate.
+        for i in skip..reference.source_frames {
             j.check()?;
             if count >= target { break; }
             fs::copy(dir.join(format!("{i:05}.jpg")), dest.join(format!("{count:05}.jpg")))?;
@@ -872,5 +963,27 @@ mod progress_tests {
         assert!(SamplingProgress::parse("|| 0/20 - first step").is_none());
         assert!(SamplingProgress::parse("|| 1/20 - 0.00it/s").is_none());
         assert_eq!(SamplingProgress::from_status(&p.message()), Some(p));
+    }
+}
+
+#[cfg(test)]
+mod wan_config_tests {
+    use super::*;
+    #[test]
+    fn profiles_and_continuation_timing() {
+        let mut v = Video::default();
+        assert_eq!(v.timeline_frames(), 33);
+        assert_eq!(v.boundary_frames(), 1);
+        v.native_fps = 12;
+        assert_eq!(v.timeline_frames(), 66);
+        assert_eq!(v.boundary_frames(), 2);
+        v.profile(3);
+        assert_eq!(GEN_SIZES[v.quality], (832, 480));
+        assert_eq!((v.frames, v.steps, v.cfg, v.flow_shift), (33, 50, 6., 3.));
+        assert!(!v.interpolate && !v.upscale && !v.auto_extend);
+        v.profile(4);
+        assert_eq!(GEN_SIZES[v.quality], (1280, 704));
+        assert_eq!(v.frames, 121);
+        assert!(WAN_LENGTHS.iter().all(|n| n % 4 == 1));
     }
 }
