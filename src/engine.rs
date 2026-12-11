@@ -177,7 +177,7 @@ impl InferenceLog {
             }
             self.sampling = true;
             p.message()
-        } else if lower.contains("decod") && (lower.contains("vae") || lower.contains("latent") || lower.contains("video")) {
+        } else if self.sampling && lower.contains("decod") && (lower.contains("vae") || lower.contains("latent") || lower.contains("video")) {
             self.sampling = false;
             self.decoding = true;
             "Decoding video frames".into()
@@ -186,7 +186,7 @@ impl InferenceLog {
             "Starting denoising / first step".into()
         } else if !self.sampling && !self.decoding && (lower.contains("encode prompt") || lower.contains("encoding prompt") || lower.contains("computing condition")) {
             "Encoding prompt".into()
-        } else if !self.sampling && (lower.contains("loading") || lower.contains("load tensors")) {
+        } else if !self.sampling && !self.decoding && (lower.contains("loading") || lower.contains("load tensors")) {
             "Loading model weights".into()
         } else {
             return;
@@ -383,7 +383,7 @@ impl VideoModel for Wan {
             c.arg("-i").arg(init);
         }
         j.status(format!(
-            "Wan 2.2   /   {} frames   /   {} steps   /   {}",
+            "Initializing Wan 2.2   /   {} frames   /   {} steps   /   {}",
             v.frames,
             v.steps,
             if v.cpu { "CPU" } else { "CUDA" }
