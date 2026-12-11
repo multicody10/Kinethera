@@ -1,0 +1,34 @@
+param([switch]$NoVideo,[switch]$AudioModelOnly)
+$ErrorActionPreference = 'Stop'
+$root = Join-Path $PSScriptRoot 'runtime'
+New-Item -ItemType Directory -Force $root | Out-Null
+function Get-KinetheraFile($url,$name,$sha) {
+    $dest = Join-Path $root $name
+    if (!(Test-Path $dest)) {
+        Write-Host "Fetching $name"
+        curl.exe -fLsS --retry 3 -C - -o "$dest.part" $url
+        if ($LASTEXITCODE) { throw "Download failed for $name" }
+        if ($sha -and (Get-FileHash "$dest.part").Hash -ne $sha) { throw "Invalid checksum for $name" }
+        Move-Item -LiteralPath "$dest.part" -Destination $dest
+    } elseif ($sha -and (Get-FileHash $dest).Hash -ne $sha) { throw "Invalid checksum for $name" }
+    if ($name.EndsWith('.zip')) { Expand-Archive -LiteralPath $dest -DestinationPath $root -Force }
+}
+$gh = 'https://github.com'
+$hf = 'https://huggingface.co'
+$sd = "$gh/leejet/stable-diffusion.cpp/releases/download/master-1221-9e2415c"
+$voice = "$hf/rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/high/en_US-ljspeech-high.onnx"
+if (!$NoVideo -or $AudioModelOnly) {
+    Get-KinetheraFile "$hf/webui/riffusion-model-v1/resolve/main/riffusion-model-v1-fp16.safetensors" riffusion.safetensors 683d2698309fc3a3305bc1ebf68e5b4bc356be89eef42caaa6dd1f6e2ec05e5a
+}
+if ($AudioModelOnly) { return }
+Get-KinetheraFile "$gh/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip" piper.zip f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea
+Get-KinetheraFile "$voice.json" ljspeech.onnx.json 7e1f4634af596d83cca997fb7a931ba80b70f8a316a2655ee69c55365e0ace14
+Get-KinetheraFile $voice ljspeech.onnx 5d4f08ba6a2a48c44592eed3ce56bf85e9de3dd4e20df90541ae68a8310c029a
+Get-KinetheraFile "$gh/DanielSWolf/rhubarb-lip-sync/releases/download/v1.14.0/Rhubarb-Lip-Sync-1.14.0-Windows.zip" rhubarb.zip 62fa416a8d5e382a3828ee4bef358ce520d0b4cabdeaea75a7ac266d098d1fe3
+if (!$NoVideo) {
+    Get-KinetheraFile "$sd/sd-master-9e2415c-bin-win-cuda12-x64.zip" sd.zip d1113ee454c9f4304b27096e98c2b276bf3b3b69c7dcc504bd45512fb36e30ad
+    Get-KinetheraFile "$sd/cudart-sd-bin-win-cu12-x64.zip" cuda.zip fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d
+    Get-KinetheraFile "$hf/QuantStack/Wan2.2-TI2V-5B-GGUF/resolve/main/Wan2.2-TI2V-5B-Q4_K_M.gguf" wan.gguf 95b19697b7f98e65b0a543640e9ca7b4dfec32e2a6e3731e8e10708be52655e2
+    Get-KinetheraFile "$hf/city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf" umt5.gguf 17cf97a5bbbc60a646d6105b832b6f657ce904a8a1ad970e4b59df0c67584a40
+    Get-KinetheraFile "$hf/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan2.2_vae.safetensors" vae.safetensors e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156
+}
