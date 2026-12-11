@@ -121,7 +121,7 @@ jobs:
 
       - name: Save redistribution evidence
         if: always() && !cancelled()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: redistribution-evidence
           path: |
@@ -140,7 +140,7 @@ jobs:
 
       - name: Save diagnostic logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: portable-release-logs
           path: |
