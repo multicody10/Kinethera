@@ -35,6 +35,8 @@ pub struct Shot {
     pub trim: usize,
     #[serde(default = "default_fit_motion")]
     pub fit_motion: bool,
+    #[serde(default)]
+    pub enhanced: bool,
     pub camera: usize,
     pub zoom: f32,
     pub fade: f32,
@@ -78,6 +80,7 @@ impl Default for Shot {
             frames: 96,
             trim: 0,
             fit_motion: true,
+            enhanced: false,
             camera: 0,
             zoom: 0.10,
             fade: 0.,

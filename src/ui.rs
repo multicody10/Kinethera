@@ -778,6 +778,8 @@ impl Studio {
         });
         ui.checkbox(&mut self.video.auto_extend, "AI extend to match dialogue")
             .on_hover_text("Additional Wan segments are generated from the previous final frame. This can be slow.");
+        if !self.e.rife_ready() { self.video.interpolate = false; }
+        if !self.e.upscale_ready() || self.video.cpu { self.video.upscale = false; }
         ui.add_enabled_ui(self.e.rife_ready(), |ui| {
             ui.checkbox(&mut self.video.interpolate, "RIFE motion interpolation");
         });
@@ -812,7 +814,7 @@ impl Studio {
                     Ok(Done::Shot(Box::new(s)))
                 });
             }
-            if self.task.is_none() && ui.add_enabled(self.e.upscale_ready(), Button::new("Upscale existing take")).clicked() {
+            if self.task.is_none() && ui.add_enabled(self.e.upscale_ready() && !self.p.shots[self.idx].enhanced, Button::new("Upscale existing take")).clicked() {
                 let mut s = self.p.shots[self.idx].clone();
                 self.launch("Enhance video take", move |e, j| {
                     upscale_take(e, j, &mut s)?;
@@ -855,6 +857,7 @@ impl Studio {
                 if let Some(path) = choose("image", false) {
                     s.still = Some(path);
                     s.clip = None;
+                    s.enhanced = false;
                     s.trim = 0;
                 }
             }
@@ -869,6 +872,7 @@ impl Studio {
             let mut s = s.clone();
             self.launch("Import video clip", move |e, j| {
                 import_video(e, j, &p, &mut s)?;
+                s.frames = s.frames.max(dialogue_frames(&s)?);
                 Ok(Done::Shot(Box::new(s)))
             });
             return;

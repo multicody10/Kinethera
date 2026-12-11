@@ -313,15 +313,19 @@ impl Job {
         Ok(())
     }
     pub fn run(&self, c: &mut Command, input: Option<&str>) -> Result<()> {
-        self.run_inner(c, input, None)
+        self.run_inner(c, input, None, None)
     }
     pub fn run_inference(&self, c: &mut Command, steps: usize) -> Result<()> {
-        self.run_inner(c, None, Some(LogMode::Sampling(steps)))
+        self.run_inner(c, None, Some(LogMode::Sampling(steps)), None)
     }
     pub fn run_media(&self, c: &mut Command, stage: &'static str) -> Result<()> {
-        self.run_inner(c, None, Some(LogMode::Media(stage)))
+        self.run_inner(c, None, Some(LogMode::Media(stage)), None)
     }
-    fn run_inner(&self, c: &mut Command, input: Option<&str>, mode: Option<LogMode>) -> Result<()> {
+    fn run_frames(&self, c: &mut Command, output: &Path, total: usize, stage: &str) -> Result<()> {
+        self.run_inner(c, None, None, Some((output, total, stage)))
+    }
+    fn run_inner(&self, c: &mut Command, input: Option<&str>, mode: Option<LogMode>,
+        frame_progress: Option<(&Path, usize, &str)>) -> Result<()> {
         self.check()?;
         let log = self.dir.join(format!(
             "{}.log",
@@ -353,7 +357,22 @@ impl Job {
                 t.replace(['\r', '\n'], " ")
             );
         }
+        let started = Instant::now();
+        let mut last_scan = Instant::now();
+        let mut reported = 0;
         loop {
+            if let Some((dir, total, stage)) = frame_progress {
+                if last_scan.elapsed() >= Duration::from_secs(1) {
+                    let count = fs::read_dir(dir).into_iter().flatten().flatten()
+                        .filter(|entry| entry.path().extension().is_some_and(|x| x == "png"))
+                        .count().min(total);
+                    if count > reported {
+                        self.progress(stage, count, total, "frames", started.elapsed());
+                        reported = count;
+                    }
+                    last_scan = Instant::now();
+                }
+            }
             if let Some(tracker) = &mut tracker {
                 tracker.poll(self);
             }
@@ -535,6 +554,7 @@ pub fn import_video(e: &Engine, j: &Job, path: &Path, s: &mut Shot) -> Result<()
     ensure!(n > 0, "No usable video frames");
     s.clip = Some(dir);
     s.source_frames = n;
+    s.enhanced = false;
     s.frames = n;
     s.trim = 0;
     s.camera = 0;
@@ -572,6 +592,7 @@ fn normalize_frames(job: &Job, input: &Path, output: &Path) -> Result<usize> {
 }
 
 pub fn upscale_take(e: &Engine, j: &Job, s: &mut Shot) -> Result<()> {
+    if s.enhanced { return Ok(()); }
     ensure!(e.upscale_ready(), "Install optional Real-ESRGAN via setup-quality.ps1");
     let src = s.clip.as_ref().context("Generate or import a video first")?;
     let output = j.dir.join("upscaled");
@@ -582,11 +603,12 @@ pub fn upscale_take(e: &Engine, j: &Job, s: &mut Shot) -> Result<()> {
     cmd.current_dir(&root).arg("-i").arg(src).arg("-o").arg(&output)
         .arg("-m").arg(root.join("models"))
         .args(["-n", "realesrgan-x4plus", "-s", "4", "-t", "128", "-j", "1:1:1", "-f", "png"]);
-    j.run(&mut cmd, None)?;
+    j.run_frames(&mut cmd, &output, s.source_frames, "Real-ESRGAN super resolution")?;
     let dest = j.dir.join("enhanced-frames");
     let count = normalize_frames(j, &output, &dest)?;
     ensure!(count == s.source_frames, "Upscaler returned an unexpected frame count");
     s.clip = Some(dest);
+    s.enhanced = true;
     Ok(())
 }
 
@@ -614,12 +636,13 @@ fn import_generated(e: &Engine, j: &Job, path: &Path, s: &mut Shot, v: &Video) -
         .arg("-n").arg((n * 2).to_string())
         .args(["-j", "1:1:1", "-f", "%08d.png"]);
     if v.cpu { cmd.args(["-g", "-1"]); }
-    j.run(&mut cmd, None)?;
+    j.run_frames(&mut cmd, &output, n * 2, "RIFE frame interpolation")?;
     let dest = j.dir.join("frames");
     let count = normalize_frames(j, &output, &dest)?;
     ensure!(count == n * 2, "Interpolator returned an unexpected frame count");
     s.clip = Some(dest);
     s.source_frames = count;
+    s.enhanced = false;
     s.frames = count;
     s.trim = 0;
     s.camera = 0;
@@ -682,6 +705,9 @@ pub fn continue_take(e: &Engine, j: &Job, film: &Film, s: &mut Shot, v: &Video, 
         context.shots = vec![reference.clone()];
         let video = Wan.generate(e, &part, &context, 0, &cfg)?;
         import_generated(e, &part, &video, &mut reference, &cfg)?;
+        if s.enhanced && e.upscale_ready() {
+            upscale_take(e, &part.subjob("continuation-enhance")?, &mut reference)?;
+        }
         let dir = reference.clip.context("Missing continuation frames")?;
         ensure!(reference.source_frames > 2, "Continuation returned too few frames");
         // Drop the first 12 fps source frame (two timeline frames).
@@ -695,6 +721,7 @@ pub fn continue_take(e: &Engine, j: &Job, film: &Film, s: &mut Shot, v: &Video, 
     }
     s.clip = Some(dest);
     s.source_frames = count;
+    s.enhanced = s.enhanced && e.upscale_ready();
     s.trim = 0;
     s.frames = target;
     Ok(())
@@ -721,7 +748,7 @@ pub fn generate_take(e: &Engine, j: &Job, film: &Film, index: usize, v: &Video) 
 }
 
 pub fn match_dialogue(e: &Engine, j: &Job, film: &Film, s: &mut Shot, v: &Video) -> Result<()> {
-    let target = dialogue_frames(s)?;
+    let target = dialogue_frames(s)?.max(s.frames);
     let available = s.source_frames.saturating_sub(s.trim);
     if target > available && s.clip.is_some() && v.auto_extend && e.ready() && !s.prompt.trim().is_empty() {
         continue_take(e, &j.subjob("dialogue-continuation")?, film, s, v, target)?;
@@ -797,7 +824,7 @@ pub fn speech(
     c.args(["--machineReadable", "-r", "phonetic", "-f", "json", "-o"])
         .arg(&data)
         .arg(&wav);
-    j.run_inner(&mut c, None, Some(LogMode::LipSync))?;
+    j.run_inner(&mut c, None, Some(LogMode::LipSync), None)?;
     j.status("Applying dialogue and mouth cues");
     #[derive(serde::Deserialize)]
     struct Data {

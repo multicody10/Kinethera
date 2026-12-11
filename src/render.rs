@@ -201,6 +201,11 @@ fn samples(path: Option<&Path>) -> Result<Vec<[i16; 2]>> {
     }
     Ok(out)
 }
+fn normalization_gain(samples: &[[i16; 2]], target: f32) -> f32 {
+    let peak = samples.iter().flat_map(|frame| frame.iter())
+        .map(|&v| (v as f32 / 32768.0).abs()).fold(0.0_f32, f32::max);
+    if peak < 0.001 { 1.0 } else { (target / peak).min(2.0) }
+}
 fn limit_sample(x: f32) -> i16 {
     // Smooth compression above the knee, with -1 dBFS sample peak headroom.
     let knee = 0.65;
@@ -236,6 +241,8 @@ fn mix_inner(p: &Film, start: usize, path: &Path, job: Option<&Job>) -> Result<(
         }
         let voice = samples(s.voice.as_deref())?;
         let music = samples(s.audio.as_deref())?;
+        let voice_norm = normalization_gain(&voice, 0.80);
+        let music_norm = normalization_gain(&music, 0.75);
         let mut rng = s.seed | 1;
         let mut low = 0.;
         let mut slow = 0.;
@@ -285,7 +292,7 @@ fn mix_inner(p: &Film, start: usize, path: &Path, job: Option<&Job>) -> Result<(
             let ramp = (k.min(len - k) as f32 / 480.).min(1.) * fade(s, t);
             for channel in 0..2 {
                 let dialogue = speech[channel] as f32 / 32768.;
-                let sample = (bg[channel] * s.volume + dialogue * s.gain) * ramp;
+                let sample = (bg[channel] * s.volume * music_norm + dialogue * s.gain * voice_norm) * ramp;
                 w.write_sample(limit_sample(sample))?;
             }
             written += 1;
@@ -417,6 +424,8 @@ mod tests {
     #[test]
     fn limiter_preserves_headroom() {
         assert_eq!(limit_sample(0.0), 0);
+        assert_eq!(normalization_gain(&[[0, 0]], 0.8), 1.0);
+        assert_eq!(normalization_gain(&[[100, 100]], 0.8), 2.0);
         assert!(limit_sample(4.0) <= 29204);
         assert!(limit_sample(-4.0) >= -29204);
         assert_eq!(limit_sample(0.5), 16383);
