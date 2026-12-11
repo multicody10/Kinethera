@@ -1,4 +1,4 @@
-param([switch]$NoVideo,[switch]$AudioModelOnly,[switch]$WanQ6,[switch]$WanQ8,[switch]$EncoderQ8,[switch]$Parallel)
+param([switch]$NoVideo,[switch]$AudioModelOnly,[switch]$WanQ6,[switch]$WanQ8,[switch]$EncoderQ8,[switch]$Parallel,[string]$EvidenceDirectory)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\script-logging.ps1"
 Initialize-KinetheraLog 'setup' $PSScriptRoot
@@ -21,15 +21,14 @@ function Receive-KinetheraFile {
     }
 }
 function Get-KinetheraFile($url,$name,$sha) {
-    if ($Parallel) {
-        $downloads.Add([pscustomobject]@{Url=$url; Name=$name; Sha=$sha})
-    } else {
+    $downloads.Add([pscustomobject]@{Url=$url; Name=$name; Sha=$sha})
+    if (!$Parallel) {
         Receive-KinetheraFile $url $name $sha
         if ($name.EndsWith('.zip')) { Expand-KinetheraArchive (Join-Path $root $name) $root }
     }
 }
 function Complete-KinetheraDownloads {
-    if (!$Parallel) { return }
+    if ($Parallel) {
     if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Parallel setup requires PowerShell 7.' }
     $worker = ${function:Receive-KinetheraFile}.ToString()
     $scriptRoot = $PSScriptRoot
@@ -54,6 +53,22 @@ function Complete-KinetheraDownloads {
     # Extract in the original order to avoid collisions between archives.
     foreach ($item in $downloads) {
         if ($item.Name.EndsWith('.zip')) { Expand-KinetheraArchive (Join-Path $root $item.Name) $root }
+    }
+    }
+    if ($EvidenceDirectory) {
+        New-Item -ItemType Directory -Path $EvidenceDirectory -Force | Out-Null
+        $downloads | Select-Object Name,Url,@{n='SHA256';e={$_.Sha}},@{n='Bytes';e={(Get-Item -LiteralPath (Join-Path $root $_.Name)).Length}} | Export-Csv -LiteralPath (Join-Path $EvidenceDirectory 'runtime-downloads.csv') -NoTypeInformation -Encoding UTF8
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $entries = foreach ($item in $downloads) {
+            if (!$item.Name.EndsWith('.zip')) { continue }
+            $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $root $item.Name))
+            try {
+                foreach ($entry in $zip.Entries) {
+                    [pscustomobject]@{Archive=$item.Name; Path=$entry.FullName; Bytes=$entry.Length}
+                }
+            } finally { $zip.Dispose() }
+        }
+        if ($entries) { $entries | Export-Csv -LiteralPath (Join-Path $EvidenceDirectory 'runtime-archive-entries.csv') -NoTypeInformation -Encoding UTF8 }
     }
 }
 try {

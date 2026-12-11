@@ -283,7 +283,7 @@ See `setup.ps1` and `setup-quality.ps1` for exact download locations and runtime
 
 ### Redistribution and license audit
 
-Local portable packages are not automatically cleared for redistribution. See [third party notices](THIRD_PARTY_NOTICES.md) and the [redistribution audit](compliance/REDISTRIBUTION_AUDIT.md). Run `.\package.ps1 -Audit` to collect target-specific dependency license records, discovered notices, exact package hashes and FFmpeg build configuration under `validation/`. The audit collects evidence; it does not certify redistribution permission. Until review is complete, publish reviewed source rather than full portable binaries or model bundles.
+Local portable packages are not automatically cleared for redistribution. See [third party notices](THIRD_PARTY_NOTICES.md) and the [redistribution audit](compliance/REDISTRIBUTION_AUDIT.md). Run `.\package.ps1 -Audit` to collect target-specific dependency license records, discovered notices, exact package hashes and FFmpeg build configuration under `validation/`. The audit collects evidence; it does not certify redistribution permission. Until review is complete, publish reviewed source rather than full portable binaries or model bundles. The [Portable Release workflow](https://github.com/multicody10/Kinethera/actions/workflows/portable-release.yml) automatically runs the evidence collection and includes discovered crate notices in its private draft. Select the audit_only input to collect the evidence without creating a draft. See the [upstream review](compliance/UPSTREAM_REVIEW.md).
 
 ### VAE decoding progress
 

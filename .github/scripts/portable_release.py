@@ -101,6 +101,9 @@ def main():
     package = Path("dist/Kinethera")
     if not (package / "Kinethera.exe").is_file():
         raise RuntimeError("Verified package is missing")
+    evidence = Path("validation/release-audit/package-artifacts.csv")
+    if not evidence.is_file() or not (package / "licenses/windows-crate-licenses.csv").is_file():
+        raise RuntimeError("Redistribution evidence is missing")
     version = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     tag = f"v{version}-portable.{os.environ['GITHUB_RUN_NUMBER']}.{os.environ['GITHUB_RUN_ATTEMPT']}"
     name = f"Kinethera-{version}-windows-x64.zip"
@@ -113,7 +116,8 @@ def main():
         "engines and higher precision models are not. Windows x64 and compatible "
         "NVIDIA drivers are required for CUDA inference. GPU inference was not tested in CI.\n\n"
         "The exact corresponding source is attached separately. See the included "
-        "redistribution audit before publishing or sharing this draft.\n"
+        "redistribution audit before publishing or sharing this draft. The exact file "
+        "inventory and collected Rust crate notices accompany this build.\n"
     )
     with tempfile.TemporaryDirectory(dir=package.parent) as temporary:
         root = Path(temporary)
@@ -146,7 +150,9 @@ def main():
                                 os.environ["GITHUB_SHA"]], check=True)
                 extractor = root / "Extract-Kinethera.ps1"
                 extractor.write_bytes(Path(".github/scripts/extract-portable.ps1").read_bytes())
-                for future in [pool.submit(upload, tag, p) for p in (manifest_path, source, extractor)]:
+                inventory = root / "package-artifacts.csv"
+                inventory.write_bytes(evidence.read_bytes())
+                for future in [pool.submit(upload, tag, p) for p in (manifest_path, source, extractor, inventory)]:
                     future.result()
         except BaseException:
             try:

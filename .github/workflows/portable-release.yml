@@ -2,6 +2,11 @@ name: Portable Release
 
 on:
   workflow_dispatch:
+    inputs:
+      audit_only:
+        description: Collect redistribution evidence without uploading a portable release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -51,7 +56,7 @@ jobs:
             param($root)
             $ErrorActionPreference = 'Stop'
             Set-Location -LiteralPath $root
-            & ./setup.ps1 -Parallel
+            & ./setup.ps1 -Parallel -EvidenceDirectory (Join-Path $root 'validation\download-evidence')
             Get-ChildItem -LiteralPath runtime -File -Filter '*.zip' | Remove-Item -Force
           }
           $scripts = Start-Job -ArgumentList $root -ScriptBlock {
@@ -105,7 +110,23 @@ jobs:
           & $ffmpeg -version | Set-Content -LiteralPath (Join-Path $package 'runtime\ffmpeg-build.txt')
           if ($LASTEXITCODE -ne 0) { throw 'Unable to record FFmpeg provenance' }
 
+      - name: Collect exact redistribution evidence and crate notices
+        run: |
+          & ./audit-licenses.ps1 -OutputDirectory (Join-Path $PWD 'validation\release-audit') -IncludeNotices
+
+      - name: Save redistribution evidence
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: redistribution-evidence
+          path: |
+            validation/release-audit/
+            validation/download-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Stream portable archive into private draft release
+        if: ${{ !inputs.audit_only }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

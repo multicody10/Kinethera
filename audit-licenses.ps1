@@ -1,10 +1,16 @@
 # Collect evidence, not automatic legal approval. Run from a source checkout.
-param([string]$Package = (Join-Path $PSScriptRoot 'dist\Kinethera'))
+param(
+    [string]$Package = (Join-Path $PSScriptRoot 'dist\Kinethera'),
+    [string]$OutputDirectory,
+    [switch]$IncludeNotices
+)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 . "$PSScriptRoot\script-logging.ps1"
 Initialize-KinetheraLog 'license-audit' $PSScriptRoot
 $out = Join-Path $PSScriptRoot ("validation\license-audit-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + "-$PID")
+if ($OutputDirectory) { $out = [IO.Path]::GetFullPath($OutputDirectory) }
+if (Test-Path -LiteralPath $out) { throw "Audit directory already exists: $out" }
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 try {
     $packageRoot = (Resolve-Path -LiteralPath $Package).Path.TrimEnd('\','/')
@@ -12,7 +18,12 @@ try {
         throw 'Build the portable package before auditing it.'
     }
     Write-KinetheraLog "Evidence directory: $out"
-    Copy-Item -LiteralPath 'Cargo.lock','Cargo.toml','THIRD_PARTY_NOTICES.md' -Destination $out
+    Copy-Item -LiteralPath 'Cargo.lock','Cargo.toml','THIRD_PARTY_NOTICES.md','setup.ps1','setup-quality.ps1','package.ps1','compliance\REDISTRIBUTION_AUDIT.md','compliance\UPSTREAM_REVIEW.md' -Destination $out
+    $revision = & git rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot establish source revision' }
+    $revision | Set-Content -LiteralPath (Join-Path $out 'source-revision.txt')
+    & rustc -vV | Set-Content -LiteralPath (Join-Path $out 'rustc-version.txt')
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot establish compiler version' }
     Invoke-KinetheraProcess -Label 'Resolve locked Windows x64 dependency graph' -FilePath (Get-Command cargo.exe).Source -Arguments @('metadata','--format-version','1','--locked','--offline','--filter-platform','x86_64-pc-windows-msvc') -QuietOutput
     $prefix = Join-Path $script:KinetheraLogDir ('process-{0:D3}' -f $script:KinetheraCommandIndex)
     $metadataPath = Join-Path $out 'cargo-metadata.json'
@@ -60,6 +71,13 @@ try {
         }
     }
     $rows | Export-Csv -LiteralPath (Join-Path $out 'windows-crate-licenses.csv') -NoTypeInformation -Encoding UTF8
+    if ($IncludeNotices) {
+        $licenseRoot = Join-Path $packageRoot 'licenses'
+        if (Test-Path -LiteralPath $licenseRoot) { throw 'Notice staging requires a fresh package.' }
+        New-Item -ItemType Directory -Path $licenseRoot | Out-Null
+        Copy-Item -LiteralPath (Join-Path $out 'crate-notices') -Destination $licenseRoot -Recurse
+        Copy-Item -LiteralPath (Join-Path $out 'windows-crate-licenses.csv'),(Join-Path $out 'source-revision.txt'),(Join-Path $out 'UPSTREAM_REVIEW.md') -Destination $licenseRoot
+    }
     $artifactRows = @()
     $artifacts = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force | Sort-Object FullName)
     $index = 0
@@ -67,12 +85,12 @@ try {
         $index++
         $relative = $file.FullName.Substring($packageRoot.Length + 1)
         Write-KinetheraLog "Artifact $index/$($artifacts.Count): $relative"
-        $hash = Invoke-KinetheraJob "Hashing $relative" { param($Path) $ErrorActionPreference = 'Stop'; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash } @($file.FullName)
+        $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
         $artifactRows += [pscustomobject]@{
             Path=$relative; Bytes=$file.Length; SHA256=[string]$hash
             FileVersion=$file.VersionInfo.FileVersion; ProductVersion=$file.VersionInfo.ProductVersion
         }
-        if ($file.Name -match '^(licen[cs]e|copying|copyright|notice|ofl|unlicense|patents|third[-_ ]party|authors|model_card|ffmpeg-license)([._ -]|$)') {
+        if (!$relative.StartsWith('licenses\', [StringComparison]::OrdinalIgnoreCase) -and $file.Name -match '^(licen[cs]e|copying|copyright|notice|ofl|unlicense|patents|third[-_ ]party|authors|model_card|ffmpeg-license)([._ -]|$)') {
             $target = Join-Path (Join-Path $out 'package-notices') $relative
             New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
             Copy-Item -LiteralPath $file.FullName -Destination $target -Force
@@ -97,6 +115,7 @@ try {
     $blockers | Set-Content -LiteralPath (Join-Path $out 'OPEN-REVIEW.txt') -Encoding UTF8
     Write-KinetheraLog "Collected $($crates.Count) resolved crates and $($artifacts.Count) packaged files. Missing crate evidence: $($missing.Count)."
     Write-KinetheraLog "Distribution status: NOT CLEARED. Review OPEN-REVIEW.txt in $out"
+    if ($ffmpegInfo -match '--enable-nonfree') { throw 'Nonfree FFmpeg cannot be redistributed; release blocked.' }
 } catch {
     Write-KinetheraLog "FAILED: $_"
     throw

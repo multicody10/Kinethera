@@ -1,6 +1,6 @@
 # Redistribution audit
 
-Reviewed 2026-12-11 against commit 8553ab90daa250151ecdbc6852b25420c9afad77.
+Reviewed 2026-12-11 against commit dfc151dcdc59e91ab3ce11b39b36380f099dcc29. See [upstream redistribution review](UPSTREAM_REVIEW.md) for verified public terms, artifact requirements and current exclusions.
 
 **Status: source publication and local builds are distinct from public binary distribution. The complete portable package is not cleared for redistribution.** This is technical license due diligence, not a legal opinion.
 
@@ -48,6 +48,12 @@ For an existing package:
 Output is under validation/license-audit-*. It includes the target-filtered Cargo graph, crate CSV, discovered license files, a hash/size/version inventory of every packaged file, package notices, FFmpeg build/license output and an open review list. The dependency walk conservatively includes build and development dependencies reachable in the resolved graph. Review what actually ships, including embedded assets not found by filename matching. The raw Cargo metadata may contain private local paths; sanitize evidence before sharing it publicly.
 
 The script does not download external license files, approve licenses, establish matching source provenance or certify completeness. All findings require manual review, particularly any crate whose SPDX metadata or notices are missing. Do not treat an exit code of zero as clearance.
+
+## Automated release evidence
+
+The manually dispatched [Portable Release workflow](../.github/workflows/portable-release.yml) collects the exact package audit before creating a draft. Select audit_only to build and collect evidence without creating a release. Download the redistribution-evidence Actions artifact to inspect the exact runtime download and archive inventory, Windows Cargo graph, collected notices, binary hashes and versions, and FFmpeg evidence. Evidence is retained for seven days in Actions; retain the reviewed evidence separately for any eventual distribution. Every draft includes discovered crate notices, the source archive and an exact file manifest. An FFmpeg build with --enable-nonfree is rejected. A successful workflow is not an approval.
+
+The source review is complete for the listed core categories; artifact review is still open because no completed build or actual archive evidence was available at review time. Optional engines and showcase assets remain outside the CI release scope.
 
 ## Release strategy
 
