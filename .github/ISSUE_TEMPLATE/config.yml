@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability reporting
+    url: https://github.com/multicody10/Kinethera/blob/main/SECURITY.md
+    about: Follow the private reporting instructions before disclosing security details.
