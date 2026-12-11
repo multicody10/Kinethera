@@ -17,12 +17,29 @@ function Format-KinetheraSize([long]$Bytes) {
     return ('{0:N0} bytes' -f $Bytes)
 }
 function Format-KinetheraTime([double]$Seconds) {
-    return [TimeSpan]::FromSeconds([Math]::Max(0, $Seconds)).ToString('hh\:mm\:ss')
+    $time = [TimeSpan]::FromSeconds([Math]::Max(0, $Seconds))
+    return '{0:00}:{1:00}:{2:00}' -f [Math]::Floor($time.TotalHours), $time.Minutes, $time.Seconds
 }
 function Quote-KinetheraArgument([string]$Value) {
     # Windows CreateProcess argument escaping, including quotes and trailing slashes.
     if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
     return '"' + (($Value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+}
+function Format-KinetheraProgress([string]$Line) {
+    if ($Line.StartsWith('progress:')) {
+        try {
+            $progress = $Line.Substring(9) | ConvertFrom-Json -ErrorAction Stop
+            if ($progress.total -gt 0) {
+                $percent = 100.0 * $progress.done / $progress.total
+                $eta = if ($progress.done -gt 0 -and $progress.seconds_per_unit -gt 0) {
+                    Format-KinetheraTime (($progress.total - $progress.done) * $progress.seconds_per_unit)
+                } else { 'estimating' }
+                return '{0}: {1:N1}% ({2}/{3} {4}), stage ETA {5}' -f $progress.stage, $percent,
+                    $progress.done, $progress.total, $progress.unit, $eta
+            }
+        } catch { }
+    }
+    return $Line
 }
 function Invoke-KinetheraProcess {
     param([string]$Label, [string]$FilePath, [string[]]$Arguments = @(),
@@ -51,7 +68,7 @@ function Invoke-KinetheraProcess {
             foreach ($path in @($stdout, $stderr, $ProgressPath)) {
                 if ($path -and (Test-Path -LiteralPath $path)) {
                     $tail = @(Get-Content -LiteralPath $path -Tail 3 -ErrorAction SilentlyContinue)
-                    if ($tail.Count) { $details += $tail }
+                    if ($tail.Count) { $details += @($tail | ForEach-Object { Format-KinetheraProgress $_ }) }
                 }
             }
             $summary = ($details | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ }) -join ' | '
