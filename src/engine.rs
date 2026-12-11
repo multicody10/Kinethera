@@ -12,7 +12,7 @@ use std::{
         Arc,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone)]
@@ -135,15 +135,66 @@ impl SamplingProgress {
         let suffix = status.strip_prefix("Sampling ")?;
         Self::parse(&format!("|| {suffix}"))
     }
-    pub fn remaining(self) -> f64 {
-        (self.total - self.done) as f64 * self.seconds_per_step
+
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct StageProgress {
+    pub stage: String,
+    pub done: usize,
+    pub total: usize,
+    pub unit: String,
+    pub seconds_per_unit: f64,
+}
+impl StageProgress {
+    pub fn from_status(status: &str) -> Option<Self> {
+        if let Some(p) = SamplingProgress::from_status(status) {
+            return Some(Self {
+                stage: "Denoising".into(), done: p.done, total: p.total,
+                unit: "steps".into(), seconds_per_unit: p.seconds_per_step,
+            });
+        }
+        let p: Self = serde_json::from_str(status.strip_prefix("progress:")?).ok()?;
+        (p.total > 0 && p.done <= p.total && p.seconds_per_unit.is_finite()
+            && p.seconds_per_unit >= 0.0).then_some(p)
     }
+    pub fn remaining(&self) -> f64 {
+        (self.total - self.done) as f64 * self.seconds_per_unit
+    }
+}
+#[derive(Clone, Copy)]
+enum LogMode {
+    Sampling(usize),
+    LipSync,
+    Media(&'static str),
+}
+
+fn media_duration(line: &str) -> Option<f64> {
+    let (_, rest) = line.split_once("Duration: ")?;
+    let mut parts = rest.split(',').next()?.trim().split(':');
+    let hours: f64 = parts.next()?.parse().ok()?;
+    let minutes: f64 = parts.next()?.parse().ok()?;
+    let seconds: f64 = parts.next()?.parse().ok()?;
+    let duration = hours * 3600.0 + minutes * 60.0 + seconds;
+    (duration.is_finite() && duration > 0.0).then_some(duration.min(60.0))
+}
+
+fn lip_progress(line: &str) -> Option<usize> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if v["type"].as_str()? != "progress" {
+        return None;
+    }
+    let value = v["value"].as_f64()?;
+    (0.0..=1.0).contains(&value).then_some((value * 1000.0).round() as usize)
 }
 
 struct InferenceLog {
     reader: File,
     line: Vec<u8>,
-    expected_steps: usize,
+    mode: LogMode,
+    started: Instant,
+    duration: Option<f64>,
+    reported: usize,
     sampling: bool,
     decoding: bool,
     last: Option<String>,
@@ -169,10 +220,40 @@ impl InferenceLog {
     fn record(&mut self, job: &Job) {
         let raw = String::from_utf8_lossy(&self.line);
         let line = raw.trim().trim_start_matches("[K").trim();
+        match self.mode {
+            LogMode::LipSync => {
+                if let Some(done) = lip_progress(line) {
+                    if done > self.reported {
+                        self.reported = done;
+                        job.progress("Analyzing mouth shapes", done, 1000, "‰", self.started.elapsed());
+                    }
+                }
+                return;
+            }
+            LogMode::Media(stage) => {
+                if self.duration.is_none() {
+                    self.duration = media_duration(line);
+                }
+                if let Some(us) = line.strip_prefix("out_time_us=").and_then(|s| s.parse::<u64>().ok()) {
+                    let done = (us / 10000) as usize;
+                    if done > self.reported {
+                        self.reported = done;
+                        if let Some(duration) = self.duration {
+                            let total = (duration * 100.0).ceil().max(1.0) as usize;
+                            job.progress(stage, done.min(total), total, "centiseconds", self.started.elapsed());
+                        } else {
+                            job.status(format!("{stage} / {:.1}s of media processed", us as f64 / 1e6));
+                        }
+                    }
+                }
+                return;
+            }
+            LogMode::Sampling(_) => {}
+        }
         let lower = line.to_ascii_lowercase();
         let message = if let Some(p) = SamplingProgress::parse(line) {
             // VAE tiles can also use s/it. Do not count them as denoising.
-            if p.total != self.expected_steps || self.decoding {
+            if !matches!(self.mode, LogMode::Sampling(steps) if steps == p.total) || self.decoding {
                 return;
             }
             self.sampling = true;
@@ -202,6 +283,18 @@ impl Job {
     pub fn status(&self, s: impl Into<String>) {
         let _ = self.tx.send(s.into());
     }
+    pub fn progress(&self, stage: &str, done: usize, total: usize, unit: &str, elapsed: Duration) {
+        if total == 0 || done > total {
+            return;
+        }
+        let p = StageProgress {
+            stage: stage.into(), done, total, unit: unit.into(),
+            seconds_per_unit: if done == 0 { 0.0 } else { elapsed.as_secs_f64() / done as f64 },
+        };
+        if let Ok(json) = serde_json::to_string(&p) {
+            self.status(format!("progress:{json}"));
+        }
+    }
     pub fn check(&self) -> Result<()> {
         ensure!(!self.cancel.load(Ordering::Relaxed), "Job cancelled");
         Ok(())
@@ -209,10 +302,13 @@ impl Job {
     pub fn run(&self, c: &mut Command, input: Option<&str>) -> Result<()> {
         self.run_inner(c, input, None)
     }
-    fn run_inference(&self, c: &mut Command, steps: usize) -> Result<()> {
-        self.run_inner(c, None, Some(steps))
+    pub fn run_inference(&self, c: &mut Command, steps: usize) -> Result<()> {
+        self.run_inner(c, None, Some(LogMode::Sampling(steps)))
     }
-    fn run_inner(&self, c: &mut Command, input: Option<&str>, steps: Option<usize>) -> Result<()> {
+    fn run_media(&self, c: &mut Command, stage: &'static str) -> Result<()> {
+        self.run_inner(c, None, Some(LogMode::Media(stage)))
+    }
+    fn run_inner(&self, c: &mut Command, input: Option<&str>, mode: Option<LogMode>) -> Result<()> {
         self.check()?;
         let log = self.dir.join(format!(
             "{}.log",
@@ -222,9 +318,9 @@ impl Job {
                 .to_string_lossy()
         ));
         let f = File::create(&log)?;
-        let mut tracker = steps.and_then(|expected_steps| {
+        let mut tracker = mode.and_then(|mode| {
             File::open(&log).ok().map(|reader| InferenceLog {
-                reader, line: Vec::new(), expected_steps, sampling: false, decoding: false, last: None,
+                reader, line: Vec::new(), mode, started: Instant::now(), duration: None, reported: 0, sampling: false, decoding: false, last: None,
             })
         });
         let mut child = c
@@ -397,8 +493,9 @@ pub fn import_video(e: &Engine, j: &Job, path: &Path, s: &mut Shot) -> Result<()
     j.status("Preparing editable frames");
     let dir = j.dir.join("frames");
     fs::create_dir(&dir)?;
-    j.run(
+    j.run_media(
         e.ffmpeg()
+            .args(["-loglevel", "info", "-nostats", "-progress", "pipe:1"])
             .arg("-i")
             .arg(path)
             .args([
@@ -413,7 +510,7 @@ pub fn import_video(e: &Engine, j: &Job, path: &Path, s: &mut Shot) -> Result<()
                 "0",
             ])
             .arg(dir.join("%05d.jpg")),
-        None,
+        "Preparing editable frames",
     )?;
     let n = fs::read_dir(&dir)?.count();
     ensure!(n > 0, "No usable video frames");
@@ -426,8 +523,10 @@ pub fn import_video(e: &Engine, j: &Job, path: &Path, s: &mut Shot) -> Result<()
 }
 pub fn pcm(e: &Engine, j: &Job, src: &Path) -> Result<PathBuf> {
     let wav = j.dir.join("sound.wav");
-    j.run(
+    j.status("Converting audio to PCM");
+    j.run_media(
         e.ffmpeg()
+            .args(["-loglevel", "info", "-nostats", "-progress", "pipe:1"])
             .arg("-i")
             .arg(src)
             .args([
@@ -442,7 +541,7 @@ pub fn pcm(e: &Engine, j: &Job, src: &Path) -> Result<PathBuf> {
                 "pcm_s16le",
             ])
             .arg(&wav),
-        None,
+        "Converting audio",
     )?;
     Ok(wav)
 }
@@ -475,10 +574,11 @@ pub fn speech(
         e.runtime
             .join("Rhubarb-Lip-Sync-1.14.0-Windows/rhubarb.exe"),
     );
-    c.args(["-r", "phonetic", "-f", "json", "-o"])
+    c.args(["--machineReadable", "-r", "phonetic", "-f", "json", "-o"])
         .arg(&data)
         .arg(&wav);
-    j.run(&mut c, None)?;
+    j.run_inner(&mut c, None, Some(LogMode::LipSync))?;
+    j.status("Applying dialogue and mouth cues");
     #[derive(serde::Deserialize)]
     struct Data {
         #[serde(rename = "mouthCues")]
@@ -496,16 +596,26 @@ pub fn speech(
 
 #[cfg(test)]
 mod progress_tests {
-    use super::SamplingProgress;
+    use super::{lip_progress, media_duration, SamplingProgress, StageProgress};
+
+    #[test]
+    fn parses_media_and_lip_sync() {
+        assert_eq!(lip_progress(r#"{"type":"progress","value":0.42}"#), Some(420));
+        assert_eq!(lip_progress(r#"{"type":"progress","value":1.5}"#), None);
+        assert_eq!(media_duration("Duration: 00:00:12.50, start: 0.0"), Some(12.5));
+        assert_eq!(media_duration("Duration: 00:02:00.00, start: 0.0"), Some(60.0));
+        assert_eq!(media_duration("Duration: N/A"), None);
+        assert!(StageProgress::from_status("unmeasured").is_none());
+    }
 
     #[test]
     fn parses_sampling_not_weight_loading() {
         let p = SamplingProgress::parse("  |====>   | 3/20 - 12.50s/it - ETA 3:32").unwrap();
         assert_eq!((p.done, p.total), (3, 20));
-        assert_eq!(p.remaining(), 212.5);
+        assert_eq!(super::StageProgress::from_status(&p.message()).unwrap().remaining(), 212.5);
         let p = SamplingProgress::parse("  |========| 8/8 - 2.00it/s").unwrap();
         assert_eq!(p.seconds_per_step, 0.5);
-        assert_eq!(p.remaining(), 0.0);
+        assert_eq!(super::StageProgress::from_status(&p.message()).unwrap().remaining(), 0.0);
         assert!(SamplingProgress::parse("  |########| 3/20 - 120.00MB/s").is_none());
         assert!(SamplingProgress::parse("|| 21/20 - 1.0s/it").is_none());
         assert!(SamplingProgress::parse("|| 0/20 - first step").is_none());

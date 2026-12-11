@@ -7,6 +7,7 @@ use image::GrayImage;
 use std::{
     f32::consts::TAU,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 // Riffusion encodes time in 10 ms columns and frequency in 512 HTK mel bands.
@@ -64,6 +65,7 @@ fn invert(img: &GrayImage, seed: u32, job: &Job, dest: &Path) -> Result<()> {
         img.dimensions() == (512, 512),
         "Unexpected spectrogram dimensions"
     );
+    job.status("Preparing spectrogram for waveform reconstruction");
     let nx = img.width() as usize;
     let bins = N / 2 + 1;
     let mel = |hz: f32| 2595. * (1. + hz / 700.).log10();
@@ -110,13 +112,16 @@ fn invert(img: &GrayImage, seed: u32, job: &Job, dest: &Path) -> Result<()> {
     }
     let mut spec = vec![(0., 0.); N];
     let mut rng = seed.max(1);
+    job.status("Reconstructing waveform");
+    let started = Instant::now();
     for pass in 0..16 {
         job.check()?;
-        if pass % 3 == 0 {
-            job.status(format!("Reconstructing waveform   /   {} of 16", pass + 1));
-        }
         accum.fill(0.);
         for col in 0..nx {
+            if col % 16 == 0 {
+                job.check()?;
+                job.progress("Reconstructing waveform", pass * nx + col, 16 * nx, "columns", started.elapsed());
+            }
             let base = col * HOP;
             if pass > 0 {
                 for (k, x) in spec.iter_mut().enumerate() {
@@ -151,6 +156,9 @@ fn invert(img: &GrayImage, seed: u32, job: &Job, dest: &Path) -> Result<()> {
             audio[k] = accum[k] / norm[k].max(0.03);
         }
     }
+    job.progress("Reconstructing waveform", 16 * nx, 16 * nx, "columns", started.elapsed());
+    job.check()?;
+    job.status("Writing generated audio");
     let audio = &audio[N / 2..N / 2 + (nx - 1) * HOP];
     let peak = audio.iter().fold(0.0_f32, |a, b| a.max(b.abs()));
     ensure!(peak > 1e-9, "The generated spectrogram was silent");
@@ -210,7 +218,7 @@ pub fn generate(
     if !cpu {
         cmd.arg("--max-vram").arg(budget.to_string());
     }
-    j.run(&mut cmd, None)?;
+    j.run_inference(&mut cmd, 24)?;
     let path = j.dir.join("riffusion.wav");
     invert(&image::open(spec)?.into_luma8(), seed, j, &path)?;
     Ok(path)

@@ -9,6 +9,7 @@ use std::{
     io::Write,
     path::Path,
     process::Stdio,
+    time::Instant,
 };
 
 pub fn read_image(path: &Path) -> Result<image::DynamicImage> {
@@ -197,6 +198,12 @@ fn samples(path: Option<&Path>) -> Result<Vec<i16>> {
         .collect::<Result<Vec<_>, _>>()?)
 }
 pub fn mix(p: &Film, start: usize, path: &Path) -> Result<()> {
+    mix_inner(p, start, path, None)
+}
+fn mix_inner(p: &Film, start: usize, path: &Path, job: Option<&Job>) -> Result<()> {
+    let started = Instant::now();
+    let total = p.total().saturating_sub(start) * (RATE / FPS);
+    let mut written = 0usize;
     let mut w = hound::WavWriter::create(
         path,
         hound::WavSpec {
@@ -229,6 +236,12 @@ pub fn mix(p: &Film, start: usize, path: &Path) -> Result<()> {
             if k < skip {
                 continue;
             }
+            if written % RATE == 0 {
+                if let Some(j) = job {
+                    j.check()?;
+                    j.progress("Mixing soundtrack", written, total, "samples", started.elapsed());
+                }
+            }
             let t = k as f32 / RATE as f32;
             let tone = |freq: f32| (std::f32::consts::TAU * t * freq).sin();
             let bg = if !music.is_empty() {
@@ -257,8 +270,13 @@ pub fn mix(p: &Film, start: usize, path: &Path) -> Result<()> {
             let ramp = (k.min(len - k) as f32 / 480.).min(1.) * fade(s, t);
             let sample = (bg * s.volume + speech * s.gain) * ramp;
             w.write_sample((sample.clamp(-1., 1.) * 32767.) as i16)?;
+            written += 1;
         }
         skip = 0;
+    }
+    if let Some(j) = job {
+        j.check()?;
+        j.progress("Mixing soundtrack", written, total, "samples", started.elapsed());
     }
     w.finalize()?;
     Ok(())
@@ -267,7 +285,9 @@ pub fn export(e: &Engine, j: &Job, p: &Film, out: &Path) -> Result<()> {
     p.validate()?;
     j.status("Mixing soundtrack");
     let wav = j.dir.join("mix.wav");
-    mix(p, 0, &wav)?;
+    mix_inner(p, 0, &wav, Some(j))?;
+    j.check()?;
+    j.status("Starting video encoder");
     let (w, h) = SIZES[p.resolution];
     let size = format!("{w}x{h}");
     let tmp = out.with_file_name(format!(
@@ -317,27 +337,37 @@ pub fn export(e: &Engine, j: &Job, p: &Film, out: &Path) -> Result<()> {
         let mut pipe = child.stdin.take().unwrap();
         let mut done = 0;
         let total = p.total();
+        let started = Instant::now();
         for s in &p.shots {
             let mut scene = Scene::load(p, s)?;
             for f in 0..s.frames {
                 j.check()?;
                 if done % 6 == 0 {
-                    j.status(format!(
-                        "Encoding   {:3}%    /    {}",
-                        done * 100 / total,
-                        s.name
-                    ));
+                    j.progress("Rendering and encoding frames", done, total, "frames", started.elapsed());
                 }
                 pipe.write_all(scene.frame(f, w, h)?.as_raw())?;
                 done += 1;
             }
         }
+        j.progress("Rendering and encoding frames", done, total, "frames", started.elapsed());
         Ok(())
     })();
     if result.is_err() {
         let _ = child.kill();
     }
-    let status = child.wait()?;
+    if result.is_ok() {
+        j.status("Finalizing MP4");
+    }
+    let status = loop {
+        if let Some(status) = child.try_wait()? { break status; }
+        if j.check().is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&tmp);
+            bail!("Job cancelled");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
     if result.is_err() || !status.success() {
         let _ = fs::remove_file(&tmp);
         result?;

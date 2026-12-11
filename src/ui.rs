@@ -131,8 +131,10 @@ struct Running {
     status: Receiver<String>,
     cancel: Arc<AtomicBool>,
     start: Instant,
-    generation: bool,
-    sampling: Option<(SamplingProgress, Instant)>,
+    title: &'static str,
+    progress: Option<(StageProgress, Instant)>,
+    stage_start: Instant,
+    stage: String,
 }
 struct Thumb {
     shot: Shot,
@@ -271,7 +273,7 @@ impl Studio {
             Err(err) => self.fail(err),
         }
     }
-    fn launch(&mut self, f: impl FnOnce(&Engine, &Job) -> Result<Done> + Send + 'static) {
+    fn launch(&mut self, title: &'static str, f: impl FnOnce(&Engine, &Job) -> Result<Done> + Send + 'static) {
         self.halt();
         let (tx, rx) = mpsc::channel();
         let (log, status) = mpsc::channel();
@@ -286,8 +288,10 @@ impl Studio {
             status,
             cancel,
             start: Instant::now(),
-            generation: false,
-            sampling: None,
+            title,
+            progress: None,
+            stage_start: Instant::now(),
+            stage: "Starting".into(),
         });
         self.report("Starting");
     }
@@ -295,28 +299,37 @@ impl Studio {
         if let Some(t) = &mut self.task {
             ctx.request_repaint_after(Duration::from_millis(120));
             for msg in t.status.try_iter() {
-                if t.generation {
-                    if let Some(p) = SamplingProgress::from_status(&msg) {
-                        t.sampling = Some((p, Instant::now()));
-                    } else {
-                        t.sampling = None;
+                if let Some(p) = StageProgress::from_status(&msg) {
+                    if t.stage != p.stage {
+                        t.stage_start = Instant::now();
+                        t.stage = p.stage.clone();
                     }
+                    self.message = format!("{} / {:.0}%", p.stage, 100.0 * p.done as f64 / p.total as f64);
+                    t.progress = Some((p, Instant::now()));
+                } else {
+                    if t.stage != msg {
+                        t.stage_start = Instant::now();
+                        t.stage = msg.clone();
+                    }
+                    t.progress = None;
+                    self.message = msg;
                 }
-                self.message = msg;
             }
             let result = match t.rx.try_recv() {
                 Ok(r) => r,
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(_) => Err(anyhow::anyhow!("Worker stopped")),
             };
+            let elapsed = duration_text(t.start.elapsed().as_secs_f64());
+            let title = t.title;
             self.task = None;
             match result {
                 Ok(Done::Shot(s)) => {
                     self.p.shots[self.idx] = *s;
                     self.select(self.idx);
-                    self.report("Take ready   /   Space to play");
+                    self.report(format!("{title} complete in {elapsed} / Space to play"));
                 }
-                Ok(Done::Export(p)) => self.report(format!("Exported   {}", p.display())),
+                Ok(Done::Export(p)) => self.report(format!("{title} complete in {elapsed} / {}", p.display())),
                 Err(err) => self.fail(err),
             }
         }
@@ -449,9 +462,15 @@ impl Studio {
                                 .as_millis()
                         ));
                         let mut p = self.p.clone();
-                        self.launch(move |_, j| {
+                        self.launch("Collect project media", move |_, j| {
                             j.status("Collecting project media");
-                            p.collect_assets(&dir)?;
+                            let started = Instant::now();
+                            p.collect_assets_with(&dir, |done, total| {
+                                j.check()?;
+                                j.progress("Collecting media", done, total, "assets", started.elapsed());
+                                Ok(())
+                            })?;
+                            j.status("Saving collected project");
                             p.save(&path)?;
                             Ok(Done::Export(path))
                         });
@@ -751,7 +770,7 @@ impl Studio {
             let p = self.p.clone();
             let i = self.idx;
             let v = self.video.clone();
-            self.launch(move |e, j| {
+            self.launch("Generate video take", move |e, j| {
                 let mut s = p.shots[i].clone();
                 let file = Wan.generate(e, j, &p, i, &v)?;
                 import_video(e, j, &file, &mut s)?;
@@ -760,9 +779,6 @@ impl Studio {
                 }
                 Ok(Done::Shot(Box::new(s)))
             });
-            if let Some(t) = &mut self.task {
-                t.generation = true;
-            }
             self.report("Preparing video generation");
         }
         ui.add_space(4.);
@@ -808,7 +824,7 @@ impl Studio {
         let s = &mut self.p.shots[self.idx];
         if let Some(p) = video_import {
             let mut s = s.clone();
-            self.launch(move |e, j| {
+            self.launch("Import video clip", move |e, j| {
                 import_video(e, j, &p, &mut s)?;
                 Ok(Done::Shot(Box::new(s)))
             });
@@ -909,7 +925,7 @@ impl Studio {
             let mut s = self.p.shots[self.idx].clone();
             let model = self.voices.get(self.voice).cloned();
             let speed = self.speed;
-            self.launch(move |e, j| {
+            self.launch("Synthesize dialogue", move |e, j| {
                 speech(e, j, &mut s, model.as_deref(), None, speed)?;
                 Ok(Done::Shot(Box::new(s)))
             });
@@ -917,7 +933,7 @@ impl Studio {
         if ui.button("Import recorded dialogue…").clicked() {
             if let Some(p) = choose("audio", false) {
                 let mut s = self.p.shots[self.idx].clone();
-                self.launch(move |e, j| {
+                self.launch("Analyze recorded dialogue", move |e, j| {
                     speech(e, j, &mut s, None, Some(&p), 1.)?;
                     Ok(Done::Shot(Box::new(s)))
                 });
@@ -951,7 +967,7 @@ impl Studio {
             let prompt = self.audio_prompt.clone();
             let mut s = self.p.shots[self.idx].clone();
             let v = self.video.clone();
-            self.launch(move |e, j| {
+            self.launch("Generate sound", move |e, j| {
                 s.audio = Some(crate::sound::generate(
                     e, j, &prompt, s.seed, v.cpu, v.budget,
                 )?);
@@ -984,7 +1000,7 @@ impl Studio {
         if ui.button("Import music or effects…").clicked() {
             if let Some(path) = choose("audio", false) {
                 let mut s = self.p.shots[self.idx].clone();
-                self.launch(move |e, j| {
+                self.launch("Import music or effects", move |e, j| {
                     s.audio = Some(pcm(e, j, &path)?);
                     Ok(Done::Shot(Box::new(s)))
                 });
@@ -1020,7 +1036,7 @@ impl Studio {
         if action(ui, "Export MP4…") {
             if let Some(path) = choose("export", true) {
                 let p = self.p.clone();
-                self.launch(move |e, j| {
+                self.launch("Export film", move |e, j| {
                     render::export(e, j, &p, &path)?;
                     Ok(Done::Export(path))
                 });
@@ -1377,8 +1393,9 @@ impl eframe::App for Studio {
             .show(ctx, |ui| {
                 ui.add_enabled_ui(enabled, |ui| self.monitor(ui));
             });
-        if let Some(t) = self.task.as_ref().filter(|t| t.generation) {
-            Window::new("Generating take")
+        if let Some(t) = &self.task {
+            Window::new(t.title)
+                .id(Id::new("background_job_progress"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1391,26 +1408,43 @@ impl eframe::App for Studio {
                         ui.label(RichText::new(if cancelled { "Cancelling..." } else { self.message.as_str() }).strong());
                     });
                     ui.add_space(6.);
-                    if let Some((p, observed)) = t.sampling {
+                    if let Some((p, observed)) = &t.progress {
                         let ratio = p.done as f32 / p.total as f32;
                         ui.add(ProgressBar::new(ratio).fill(MINT).show_percentage());
-                        ui.label(format!("Denoising step {} / {}  |  {:.2} s/step", p.done, p.total, p.seconds_per_step));
+                        match p.unit.as_str() {
+                            "‰" => { ui.label(format!("{:.1}% analyzed", p.done as f64 / 10.0)); }
+                            "centiseconds" => {
+                                ui.label(format!("{:.2} / {:.2} s of media", p.done as f64 / 100.0, p.total as f64 / 100.0));
+                            }
+                            "samples" => {
+                                ui.label(format!("{:.1} / {:.1} s of audio", p.done as f64 / RATE as f64, p.total as f64 / RATE as f64));
+                            }
+                            _ => { ui.label(format!("{} / {} {}", p.done, p.total, p.unit)); }
+                        }
+                        if p.unit == "steps" && p.seconds_per_unit > 0.0 {
+                            ui.label(format!("{:.2} s/step", p.seconds_per_unit));
+                        } else if p.unit == "frames" && p.seconds_per_unit > 0.0 {
+                            ui.label(format!("{:.1} frames/s", 1.0 / p.seconds_per_unit));
+                        }
                         let remaining = p.remaining() - observed.elapsed().as_secs_f64();
                         let eta = if p.done == p.total {
-                            "Denoising complete; decoding follows".into()
+                            "Stage complete; finalization may follow".into()
+                        } else if p.done == 0 || p.seconds_per_unit <= 0.0 {
+                            "Estimating remaining time".into()
                         } else if remaining <= 0.0 {
-                            "Recalculating after next step".into()
+                            "Recalculating after next update".into()
                         } else {
-                            format!("~{} remaining in denoising", duration_text(remaining))
+                            format!("~{} remaining in this stage", duration_text(remaining))
                         };
                         ui.label(RichText::new(eta).color(SUB));
                     } else {
-                        ui.label(RichText::new("Waiting for measurable progress; ETA unavailable").color(SUB));
+                        ui.label(RichText::new("ETA unavailable until measurable progress is reported").color(SUB));
                     }
+                    ui.label(format!("Stage elapsed: {}", duration_text(t.stage_start.elapsed().as_secs_f64())));
                     ui.label(format!("Total elapsed: {}", duration_text(t.start.elapsed().as_secs_f64())));
-                    ui.label(RichText::new("The final decoding and import stages are additional.").size(12.).color(SUB));
+                    ui.label(RichText::new("Estimates cover the current stage, not subsequent stages.").size(12.).color(SUB));
                     ui.separator();
-                    if ui.add_enabled(!cancelled, Button::new("Cancel generation")).clicked() {
+                    if ui.add_enabled(!cancelled, Button::new("Cancel job")).clicked() {
                         t.cancel.store(true, Ordering::Relaxed);
                     }
                 });

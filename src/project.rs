@@ -194,11 +194,16 @@ impl Film {
             }))
     }
     pub fn collect_assets(&mut self, dir: &Path) -> Result<()> {
+        self.collect_assets_with(dir, |_, _| Ok(()))
+    }
+    pub fn collect_assets_with(&mut self, dir: &Path, mut progress: impl FnMut(usize, usize) -> Result<()>) -> Result<()> {
         use std::collections::HashMap;
+        let total = self.paths().count();
         let dir = std::path::absolute(dir)?;
         fs::create_dir(&dir)?;
         let mut copies = HashMap::<PathBuf, PathBuf>::new();
-        for path in self.paths() {
+        for (done, path) in self.paths().enumerate() {
+            progress(done, total)?;
             if let Some(stored) = copies.get(path) {
                 *path = stored.clone();
                 continue;
@@ -211,6 +216,7 @@ impl Film {
             if path.is_dir() {
                 fs::create_dir(&dest)?;
                 for entry in fs::read_dir(&path)? {
+                    progress(done, total)?;
                     let entry = entry?;
                     if entry.file_type()?.is_file()
                         && entry.path().extension().is_some_and(|x| x == "jpg")
@@ -224,6 +230,7 @@ impl Film {
             copies.insert(path.clone(), dest.clone());
             *path = dest;
         }
+        progress(total, total)?;
         Ok(())
     }
     pub fn save(&self, path: &Path) -> Result<()> {
