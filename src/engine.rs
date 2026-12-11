@@ -99,6 +99,105 @@ impl Engine {
             .all(|p| self.runtime.join(p).is_file())
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SamplingProgress {
+    pub done: usize,
+    pub total: usize,
+    pub seconds_per_step: f64,
+}
+impl SamplingProgress {
+    pub fn parse(line: &str) -> Option<Self> {
+        // The pinned CLI emits |====>| 3/20 - 12.34s/it - ETA ...
+        // Loading bars instead report MB/s or GB/s.
+        let (_, suffix) = line.trim().strip_prefix('|')?.split_once('|')?;
+        let (count, speed) = suffix.split_once(" - ")?;
+        let (done, total) = count.trim().split_once('/')?;
+        let (done, total) = (done.trim().parse::<usize>().ok()?, total.trim().parse::<usize>().ok()?);
+        if total == 0 || done == 0 || done > total {
+            return None;
+        }
+        let speed = speed.split_whitespace().next()?;
+        let seconds_per_step = if let Some(s) = speed.strip_suffix("s/it") {
+            s.parse::<f64>().ok()?
+        } else {
+            1.0 / speed.strip_suffix("it/s")?.parse::<f64>().ok()?
+        };
+        if !seconds_per_step.is_finite() || seconds_per_step <= 0.0 {
+            return None;
+        }
+        Some(Self { done, total, seconds_per_step })
+    }
+    fn message(self) -> String {
+        format!("Sampling {}/{} - {:.2}s/it", self.done, self.total, self.seconds_per_step)
+    }
+    pub fn from_status(status: &str) -> Option<Self> {
+        let suffix = status.strip_prefix("Sampling ")?;
+        Self::parse(&format!("|| {suffix}"))
+    }
+    pub fn remaining(self) -> f64 {
+        (self.total - self.done) as f64 * self.seconds_per_step
+    }
+}
+
+struct InferenceLog {
+    reader: File,
+    line: Vec<u8>,
+    expected_steps: usize,
+    sampling: bool,
+    decoding: bool,
+    last: Option<String>,
+}
+impl InferenceLog {
+    fn poll(&mut self, job: &Job) {
+        // The engine flushes progress records to the shared log. Read only new
+        // bytes; CR and ANSI erase-line delimiters matter for redirected output.
+        let mut bytes = [0; 16384];
+        for _ in 0..4 {
+            let Ok(n) = self.reader.read(&mut bytes) else { break };
+            if n == 0 { break; }
+            for &b in &bytes[..n] {
+                if matches!(b, b'\r' | b'\n' | 0x1b) {
+                    self.record(job);
+                    self.line.clear();
+                } else if self.line.len() < 8192 {
+                    self.line.push(b);
+                }
+            }
+        }
+    }
+    fn record(&mut self, job: &Job) {
+        let raw = String::from_utf8_lossy(&self.line);
+        let line = raw.trim().trim_start_matches("[K").trim();
+        let lower = line.to_ascii_lowercase();
+        let message = if let Some(p) = SamplingProgress::parse(line) {
+            // VAE tiles can also use s/it. Do not count them as denoising.
+            if p.total != self.expected_steps || self.decoding {
+                return;
+            }
+            self.sampling = true;
+            p.message()
+        } else if lower.contains("decod") && (lower.contains("vae") || lower.contains("latent") || lower.contains("video")) {
+            self.sampling = false;
+            self.decoding = true;
+            "Decoding video frames".into()
+        } else if lower.contains("sampling") && !lower.contains("sampling method") && !lower.contains("sampling_method") {
+            if self.sampling || self.decoding { return; }
+            "Starting denoising / first step".into()
+        } else if !self.sampling && !self.decoding && (lower.contains("encode prompt") || lower.contains("encoding prompt") || lower.contains("computing condition")) {
+            "Encoding prompt".into()
+        } else if !self.sampling && (lower.contains("loading") || lower.contains("load tensors")) {
+            "Loading model weights".into()
+        } else {
+            return;
+        };
+        if self.last.as_ref() != Some(&message) {
+            job.status(message.clone());
+            self.last = Some(message);
+        }
+    }
+}
+
 impl Job {
     pub fn status(&self, s: impl Into<String>) {
         let _ = self.tx.send(s.into());
@@ -108,6 +207,12 @@ impl Job {
         Ok(())
     }
     pub fn run(&self, c: &mut Command, input: Option<&str>) -> Result<()> {
+        self.run_inner(c, input, None)
+    }
+    fn run_inference(&self, c: &mut Command, steps: usize) -> Result<()> {
+        self.run_inner(c, None, Some(steps))
+    }
+    fn run_inner(&self, c: &mut Command, input: Option<&str>, steps: Option<usize>) -> Result<()> {
         self.check()?;
         let log = self.dir.join(format!(
             "{}.log",
@@ -117,6 +222,11 @@ impl Job {
                 .to_string_lossy()
         ));
         let f = File::create(&log)?;
+        let mut tracker = steps.and_then(|expected_steps| {
+            File::open(&log).ok().map(|reader| InferenceLog {
+                reader, line: Vec::new(), expected_steps, sampling: false, decoding: false, last: None,
+            })
+        });
         let mut child = c
             .stdin(if input.is_some() {
                 Stdio::piped()
@@ -135,7 +245,14 @@ impl Job {
             );
         }
         loop {
+            if let Some(tracker) = &mut tracker {
+                tracker.poll(self);
+            }
             if let Some(exit) = child.try_wait()? {
+                if let Some(tracker) = &mut tracker {
+                    tracker.poll(self);
+                    tracker.record(self);
+                }
                 if !exit.success() {
                     let mut f = File::open(&log)?;
                     let mut b = Vec::new();
@@ -271,7 +388,7 @@ impl VideoModel for Wan {
             v.steps,
             if v.cpu { "CPU" } else { "CUDA" }
         ));
-        j.run(&mut c, None)?;
+        j.run_inference(&mut c, v.steps)?;
         ensure!(out.is_file(), "Wan returned no clip");
         Ok(out)
     }
@@ -375,4 +492,24 @@ pub fn speech(
         .min(1440);
     s.voice = Some(wav);
     Ok(())
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::SamplingProgress;
+
+    #[test]
+    fn parses_sampling_not_weight_loading() {
+        let p = SamplingProgress::parse("  |====>   | 3/20 - 12.50s/it - ETA 3:32").unwrap();
+        assert_eq!((p.done, p.total), (3, 20));
+        assert_eq!(p.remaining(), 212.5);
+        let p = SamplingProgress::parse("  |========| 8/8 - 2.00it/s").unwrap();
+        assert_eq!(p.seconds_per_step, 0.5);
+        assert_eq!(p.remaining(), 0.0);
+        assert!(SamplingProgress::parse("  |########| 3/20 - 120.00MB/s").is_none());
+        assert!(SamplingProgress::parse("|| 21/20 - 1.0s/it").is_none());
+        assert!(SamplingProgress::parse("|| 0/20 - first step").is_none());
+        assert!(SamplingProgress::parse("|| 1/20 - 0.00it/s").is_none());
+        assert_eq!(SamplingProgress::from_status(&p.message()), Some(p));
+    }
 }

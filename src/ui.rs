@@ -100,6 +100,14 @@ fn tab(ui: &mut Ui, selected: bool, t: &str) -> bool {
 fn time(f: usize) -> String {
     format!("{:02}:{:02}:{:02}", f / 1440, (f / 24) % 60, f % 24)
 }
+fn duration_text(seconds: f64) -> String {
+    let seconds = seconds.max(0.0).ceil() as u64;
+    if seconds >= 3600 {
+        format!("{}h {:02}m {:02}s", seconds / 3600, (seconds / 60) % 60, seconds % 60)
+    } else {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    }
+}
 fn texture(ctx: &eg::Context, name: &str, img: &image::RgbImage) -> TextureHandle {
     ctx.load_texture(
         name,
@@ -123,6 +131,8 @@ struct Running {
     status: Receiver<String>,
     cancel: Arc<AtomicBool>,
     start: Instant,
+    generation: bool,
+    sampling: Option<(SamplingProgress, Instant)>,
 }
 struct Thumb {
     shot: Shot,
@@ -276,13 +286,22 @@ impl Studio {
             status,
             cancel,
             start: Instant::now(),
+            generation: false,
+            sampling: None,
         });
         self.report("Starting");
     }
     fn poll(&mut self, ctx: &eg::Context) {
-        if let Some(t) = &self.task {
+        if let Some(t) = &mut self.task {
             ctx.request_repaint_after(Duration::from_millis(120));
             for msg in t.status.try_iter() {
+                if t.generation {
+                    if let Some(p) = SamplingProgress::from_status(&msg) {
+                        t.sampling = Some((p, Instant::now()));
+                    } else {
+                        t.sampling = None;
+                    }
+                }
                 self.message = msg;
             }
             let result = match t.rx.try_recv() {
@@ -741,6 +760,10 @@ impl Studio {
                 }
                 Ok(Done::Shot(Box::new(s)))
             });
+            if let Some(t) = &mut self.task {
+                t.generation = true;
+            }
+            self.report("Preparing video generation");
         }
         ui.add_space(4.);
         label(
@@ -1354,6 +1377,44 @@ impl eframe::App for Studio {
             .show(ctx, |ui| {
                 ui.add_enabled_ui(enabled, |ui| self.monitor(ui));
             });
+        if let Some(t) = self.task.as_ref().filter(|t| t.generation) {
+            Window::new("Generating take")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .default_width(420.)
+                .show(ctx, |ui| {
+                    ui.set_min_width(390.);
+                    let cancelled = t.cancel.load(Ordering::Relaxed);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(if cancelled { "Cancelling..." } else { self.message.as_str() }).strong());
+                    });
+                    ui.add_space(6.);
+                    if let Some((p, observed)) = t.sampling {
+                        let ratio = p.done as f32 / p.total as f32;
+                        ui.add(ProgressBar::new(ratio).fill(MINT).show_percentage());
+                        ui.label(format!("Denoising step {} / {}  |  {:.2} s/step", p.done, p.total, p.seconds_per_step));
+                        let remaining = p.remaining() - observed.elapsed().as_secs_f64();
+                        let eta = if p.done == p.total {
+                            "Denoising complete; decoding follows".into()
+                        } else if remaining <= 0.0 {
+                            "Recalculating after next step".into()
+                        } else {
+                            format!("~{} remaining in denoising", duration_text(remaining))
+                        };
+                        ui.label(RichText::new(eta).color(SUB));
+                    } else {
+                        ui.label(RichText::new("Waiting for measurable progress; ETA unavailable").color(SUB));
+                    }
+                    ui.label(format!("Total elapsed: {}", duration_text(t.start.elapsed().as_secs_f64())));
+                    ui.label(RichText::new("The final decoding and import stages are additional.").size(12.).color(SUB));
+                    ui.separator();
+                    if ui.add_enabled(!cancelled, Button::new("Cancel generation")).clicked() {
+                        t.cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+        }
         if let Some(what) = self.question {
             Window::new("Unsaved changes")
                 .collapsible(false)
