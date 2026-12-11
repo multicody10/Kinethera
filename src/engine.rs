@@ -258,10 +258,10 @@ impl InferenceLog {
             }
             self.sampling = true;
             p.message()
-        } else if self.sampling && lower.contains("decod") && (lower.contains("vae") || lower.contains("latent") || lower.contains("video")) {
+        } else if self.sampling && lower.contains("decod") && (lower.contains("vae") || lower.contains("latent") || lower.contains("video") || lower.contains("image")) {
             self.sampling = false;
             self.decoding = true;
-            "Decoding video frames".into()
+            "Decoding model output".into()
         } else if lower.contains("sampling") && !lower.contains("sampling method") && !lower.contains("sampling_method") {
             if self.sampling || self.decoding { return; }
             "Starting denoising / first step".into()
@@ -606,6 +606,10 @@ mod progress_tests {
         assert_eq!(media_duration("Duration: 00:02:00.00, start: 0.0"), Some(60.0));
         assert_eq!(media_duration("Duration: N/A"), None);
         assert!(StageProgress::from_status("unmeasured").is_none());
+        let p = StageProgress::from_status(r#"progress:{"stage":"Rendering","done":25,"total":100,"unit":"frames","seconds_per_unit":0.2}"#).unwrap();
+        assert_eq!(p.stage, "Rendering");
+        assert_eq!(p.remaining(), 15.0);
+        assert!(StageProgress::from_status(r#"progress:{"stage":"Invalid","done":101,"total":100,"unit":"frames","seconds_per_unit":0.2}"#).is_none());
     }
 
     #[test]

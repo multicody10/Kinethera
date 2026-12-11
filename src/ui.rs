@@ -465,9 +465,13 @@ impl Studio {
                         self.launch("Collect project media", move |_, j| {
                             j.status("Collecting project media");
                             let started = Instant::now();
+                            let mut reported = None;
                             p.collect_assets_with(&dir, |done, total| {
                                 j.check()?;
-                                j.progress("Collecting media", done, total, "assets", started.elapsed());
+                                if reported != Some(done) {
+                                    j.progress("Collecting media", done, total, "assets", started.elapsed());
+                                    reported = Some(done);
+                                }
                                 Ok(())
                             })?;
                             j.status("Saving collected project");
