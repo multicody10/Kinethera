@@ -1,5 +1,5 @@
 param(
-    [string]$Package = (Join-Path $PSScriptRoot 'dist\Kinethera'),
+    [string]$Package = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Kinethera.exe')) { $PSScriptRoot } else { Join-Path $PSScriptRoot 'dist\Kinethera' }),
     [string]$Output = (Join-Path $PSScriptRoot 'validation\packaged'),
     [switch]$SkipShowcase
 )
