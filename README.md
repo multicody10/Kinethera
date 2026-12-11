@@ -1,68 +1,237 @@
 # Kinethera
 
-Kinethera is a Rust film editor for Windows x64. Start Kinethera.exe from a writable folder. Keep runtime beside the executable. Inference, preview, saving and export run locally. No account or network connection is required after setup.
+**A local AI filmmaking studio built in Rust for Windows.**
+
+Kinethera combines generative video, neural image enhancement, speech synthesis, lip synchronization, sound generation and timeline editing in one desktop application. Create individual cinematic shots, assemble them into a film, and export the finished production without cloud inference, subscriptions or API keys. Internet access is required for initial setup only.
 
 <img width="1920" height="1032" alt="Kinethera__Local_filmmaking_studio_Qgf0BZpz3J" src="https://github.com/user-attachments/assets/3d37ccab-f2ad-491b-8340-45828d93c5c1" />
 
+## Features
 
-## First film
+| Capability | Implementation |
+| --- | --- |
+| Text and image to video | Wan 2.2 TI2V 5B, quantized Q4_K_M |
+| Video continuation | Sequential image-conditioned generation from the preceding final frame |
+| Motion interpolation | Optional RIFE v4.6, native 12 FPS to 24 FPS |
+| Neural super resolution | Optional Real-ESRGAN x4 with tiled processing |
+| Dialogue | Local Piper text to speech or imported recordings |
+| Lip synchronization | Rhubarb mouth cues applied to reusable character portraits |
+| Music and sound | Riffusion, procedural ambience and imported audio |
+| Editing | Storyboard, timeline, camera movement, trimming, fades and undo/redo |
+| Audio mastering | Stereo mixing, peak normalization and soft limiting |
+| Export | H.264 MP4, 24 FPS, up to 1080p, stereo AAC |
+| Job monitoring | Live stages, measured progress, elapsed time, estimated remaining time and cancellation |
 
-1. Press Space to preview the example. Use File to start a new film, open a project, or return to the example. Save with Ctrl+S. File → Collect project and media creates a separate copy with its linked media for transport.
-2. Add or copy a shot on the storyboard. Use the arrow buttons to reorder shots. Drag the ruler to scrub or the right edge of a picture clip to trim. Left and right arrow keys step one frame. Ctrl+Z and Ctrl+Y undo and redo project edits.
-3. In Create, enter a prompt and optionally select a reference image. Generate take replaces the shot picture and duration. Keep the default 448 × 256, 25 frames and 30 steps for a first CUDA run. The smallest preset is for testing. Wan produces 12 fps clips on a 24 fps timeline. Larger sizes and longer sequences can exceed available memory. Reduce frames and dimensions if needed. Advanced settings include the seed, guidance, VRAM budget and CPU mode.
-4. Scene imports PNG, JPEG or video, sets shot duration and source trim, and controls camera travel, fades and a character layer. Import a transparent portrait once and reuse its profile across shots for an identical appearance. The optional generation setting sends the description and, in image mode, composites the portrait into the first frame. Generated faces can drift. Keep a separate portrait for dialogue. Adjust its mouth anchor and width under Character profile.
-5. Audio synthesizes speech with Piper or analyzes recorded dialogue. Rhubarb drives a stylized mouth on the portrait. This does not retarget faces in live footage. Add matching ONNX and ONNX JSON voice files to runtime and restart for additional voices. Riffusion generates about five seconds of audio that loops under a shot. You can also choose native procedural ambience or import a soundtrack.
-6. Export writes an MP4 with H.264 video and AAC audio. Export resolution scales the composite; optional Real-ESRGAN enhances source footage before export. Shots and media imports are capped at 60 seconds. Video import uses the picture only. The editor uses one background, one portrait, one dialogue track and one sound bed per shot. Extended clips fit existing motion to the shot by default, unless Fit motion is disabled. Audio is mixed in stereo at 24 kHz and exported as 48 kHz stereo AAC; mono voices and generated music remain mono sources.
+## Getting started
 
-Regular projects reference media on disk. Retain the workspace folder, which includes take files, job logs and Recovery.kine. All background operations show the active stage, elapsed time and cancellation. Wan and Riffusion report denoising steps and sampling speed; Riffusion waveform reconstruction, Rhubarb lip analysis, FFmpeg media conversion, soundtrack mixing and MP4 rendering report measured progress and stage ETA. Media conversion requires a known input duration for a percentage. Piper synthesis, model loading and finalization show elapsed time when no reliable percentage is available. Estimates describe the current stage rather than the whole pipeline. Completed jobs release their inference processes. Model memory is mapped and Wan uses tiled VAE processing, separate guidance passes and a default 5.5 GiB target. The target is a runtime budget, not a guaranteed memory ceiling.
+### Requirements
 
-## Build and validate
+- Windows x64 and the Rust MSVC toolchain.
+- PowerShell, curl.exe and FFmpeg with libx264 on PATH.
+- An NVIDIA GPU with compatible CUDA 12 drivers for GPU inference, or CPU mode for supported generation tasks.
+- Optional RIFE and Real-ESRGAN require a compatible Vulkan driver.
+- Sufficient RAM, VRAM and disk space for several gigabytes of model weights, generated media and a separate portable package.
 
-Use the Windows MSVC Rust toolchain, PowerShell, curl.exe and FFmpeg with libx264 on PATH. The initial dependency fetch and setup require internet access. From the repository root run the following commands.
+An 8 GB GPU is a reasonable starting point for the quantized model with conservative settings, but is not a guaranteed minimum or performance target. Larger resolutions and longer clips may require additional memory, offloading or CPU inference. The default 5.5 GiB VRAM budget is a backend target, not a strict memory ceiling.
+
+### Install and build
+
+Clone the repository and run these commands in PowerShell from its root:
 
 ~~~powershell
+git clone https://github.com/multicody10/Kinethera.git
+cd Kinethera
 cargo fetch --locked
 .\setup.ps1
-cargo test --release --offline
-cargo build --release --offline
+cargo test --release --locked --offline
+cargo build --release --locked --offline
 .\package.ps1
 ~~~
 
-The package is written to dist\Kinethera. Run the executable with --verify and a fresh output folder for speech, animation, project round trip and MP4 checks. Use --text-test or --image-test to also generate a Wan shot. Use --showcase validation\showcase before packaging to include an example with Wan, Piper, Rhubarb and Riffusion. These modes write result.log inside the chosen folder. Wait for the process to exit. The application is a Windows GUI executable.
-
-### Finish and verify an existing local build
-
-If setup and showcase generation have already completed, reuse those files rather than downloading the runtime again. Run from the repository root:
+Launch the portable application:
 
 ~~~powershell
-.\package.ps1 -Verify
+.\dist\Kinethera\Kinethera.exe
 ~~~
 
-This rebuilds the executable, bundles the existing runtime and showcase, then starts the packaged executable from a different working directory. It verifies speech and lip sync, project save/load, bundled showcase media containment, export, and full audio/video decoding with bundled FFmpeg. The tests do not regenerate Wan or Riffusion; use the generation modes above on suitable hardware to test inference. To recheck an already updated package without rebuilding, run `.\verify-package.ps1` (or supply `-Package` with a different folder). `-SkipShowcase` permits testing a package without a generated showcase, but does not validate that example.
+Keep the `runtime` directory beside the executable and run from a writable location. The setup script downloads the required inference engines and model weights. Core downloads use pinned checksums.
 
-Generated `runtime`, `target`, `dist`, `workspace` and `validation` directories are intentionally ignored by Git. A source checkout does not contain a prebuilt offline package. Preserve your local runtime and showcase; follow setup and packaging instructions to reconstruct them on another machine. Do not commit the model weights or publish a bundled release without reviewing redistribution terms.
+### Optional AI enhancement
 
-## Runtime sources and terms
+Install RIFE and Real-ESRGAN for smoother motion and greater perceived detail:
 
-The editor uses independent local command line processes. See setup.ps1 for pinned checksums and exact download locations. Review each upstream license before redistribution or commercial use. This local package includes third party binaries and model weights with separate terms.
-
-* [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/tree/9e2415c) with NVIDIA CUDA 12 runtime libraries. [CUDA terms](https://docs.nvidia.com/cuda/eula/index.html).
-* [Wan 2.2 TI2V 5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B), [QuantStack Q4_K_M](https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF), [UMT5 Q4_K_M](https://huggingface.co/city96/umt5-xxl-encoder-gguf) and [Wan VAE](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged).
-* [Riffusion v1](https://huggingface.co/riffusion/riffusion-model-v1) under CreativeML Open RAIL M with [FP16 weights](https://huggingface.co/webui/riffusion-model-v1). Rust reconstructs the waveform using inverse mel interpolation and Griffin Lim iterations.
-* [Piper](https://github.com/rhasspy/piper/releases/tag/2023.11.14-2), [LJSpeech high voice](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/high/MODEL_CARD), [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync/releases/tag/v1.14.0) and [FFmpeg](https://ffmpeg.org/legal.html). The bundled FFmpeg build is GPL version 3 or later.
-
-
-## Quality and motion continuity
-
-Use Balanced (448 × 256, 25 frames, 30 steps) first on an 8 GB GPU. Cinema and Maximum increase native resolution and sampling steps substantially and may require more memory or CPU offload. Quality is prompt and hardware dependent. Draft is only for quick pipeline tests.
-
-Create → AI extend to match dialogue automatically generates further Wan image-conditioned segments using the last frame when spoken dialogue exceeds the available motion. Continue take / fill duration extends an existing clip to its timeline length, or appends another segment when the timeline is already full. Continuation conditions on a still frame, not the full motion history, so cuts, drift or changes in velocity can remain. Generation runs sequentially and may be expensive. Disable auto extension to use the motion retiming fallback. Fit motion in Scene spreads available frames over a longer shot instead of holding the final frame; it is not AI motion generation. Existing projects load with fit motion enabled.
-
-Optional local neural enhancement (Windows Vulkan, approximately 477 MB initial archives):
 ~~~powershell
 .\setup-quality.ps1
 .\package.ps1
 ~~~
-Enable RIFE motion interpolation before generating a take, or Real-ESRGAN super resolution to enhance generated footage. Upscale existing take enhances footage without regenerating it. RIFE converts native 12 fps footage to 24 fps with synthesized intermediate frames; Real-ESRGAN uses the general x4 model with 128-pixel tiles and caps stored frames at 1920 × 1080. Both may introduce artifacts and require a compatible Vulkan driver. Progress and ETA are derived from the number of output frames produced. Optional downloads are pinned to official releases but upstream archive checksums were not available in release metadata; review the upstream terms before redistribution. These tools are not installed by default.
 
-Export → Apply soft transitions to all shots adds short fades through black; Restore hard cuts removes them. The stereo mixer preserves imported stereo tracks, normalizes source peaks with capped gain and limits sample peaks to approximately -1 dBFS and uses higher export bitrate. Generated audio remains based on the Riffusion mono spectrogram model; 32 reconstruction iterations and 36 diffusion steps trade time for quality. Output sample-rate conversion does not recover missing frequencies.
+These optional engines add approximately 477 MB of initial archive downloads. They are distributed separately from the core runtime. Their official release URLs are pinned, but archive checksums were not available in upstream release metadata.
+
+Once installed, enable **RIFE motion interpolation** and **Real-ESRGAN super resolution** in the Create panel. Use **Upscale existing take** to enhance previously generated footage.
+
+### Update an existing installation
+
+Close Kinethera, then run:
+
+~~~powershell
+git pull --ff-only
+cargo test --release --locked --offline
+cargo build --release --locked --offline
+Copy-Item -LiteralPath target\release\kinethera.exe -Destination dist\Kinethera\Kinethera.exe -Force
+~~~
+
+This updates only the executable when the runtime is already installed and unchanged. Run the packaging script instead when runtime components or bundled files need updating.
+
+For MSYS2, UCRT64 or Git Bash, launch PowerShell scripts explicitly:
+
+~~~bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./setup-quality.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./package.ps1
+~~~
+
+## Make your first film
+
+1. Select **File → New film**, name your project and save it as a `.kine` file.
+2. Select a shot in the Storyboard. In **Create**, choose **From text** or **From image**, enter a descriptive prompt, select a quality preset and click **Generate take**.
+3. In **Scene**, configure the duration, camera movement, source trim and fades. Import a transparent character portrait if the shot needs a reusable character layer.
+4. In **Audio**, enter dialogue and click **Synthesize and sync**, or import a recording. Generate a Riffusion soundtrack, choose procedural ambience or import music and effects.
+5. Enable **AI extend to match dialogue** to generate additional motion when dialogue exceeds the footage. Alternatively, use **Fit motion to longer shots** to retime existing frames. Use **Continue take / fill duration** to extend manually.
+6. Add more shots with **+ Shot**. Reorder or duplicate shots, scrub the timeline and preview with Space.
+7. Select **Export film**, choose 540p, 720p or 1080p, and click **Export MP4…**.
+
+Example prompt:
+
+> Wide cinematic shot of an abandoned futuristic city at night, wet pavement reflecting neon lights, drifting fog, slow forward camera movement, realistic atmospheric lighting, detailed architecture, consistent composition.
+
+Describe the subject, action, camera movement, environment and lighting. Use a reference image when the scene's appearance matters more than unrestricted text generation.
+
+## Generation quality
+
+| Preset | Native resolution | Frames at 12 FPS | Approx. duration | Steps |
+| --- | ---: | ---: | ---: | ---: |
+| Draft | 256 × 160 | 13 | 1.08 s | 12 |
+| Balanced | 448 × 256 | 25 | 2.08 s | 30 |
+| Cinema | 640 × 352 | 49 | 4.08 s | 40 |
+| Maximum | 832 × 480 | 49 | 4.08 s | 50 |
+
+**Balanced** is the default and recommended starting point for an 8 GB GPU. Draft is intended for quick pipeline checks, not final production. Use Cinema or Maximum where hardware permits, and reduce resolution or frame count if inference runs out of memory.
+
+Advanced settings include seed, guidance, CPU mode, a configurable VRAM budget and optional character conditioning. The default guidance is 5.0. A higher sampling step count increases compute time and does not guarantee better results.
+
+### Motion and enhancement pipeline
+
+~~~mermaid
+flowchart LR
+    A["Text / reference image"] --> B["Wan video generation"]
+    B --> C["Optional RIFE interpolation"]
+    C --> D["Dialogue duration matching / continuation"]
+    D --> E["Optional Real-ESRGAN"]
+    E --> F["Timeline composition"]
+    G["Piper / Rhubarb"] --> F
+    H["Riffusion / imported audio"] --> F
+    F --> I["Stereo mix and MP4 export"]
+~~~
+
+- **Continuation:** additional Wan segments use the preceding final frame as a reference. The original take is preserved until the operation succeeds. This is image conditioning, not full temporal continuation.
+- **Duration matching:** automatic continuation generates more motion when dialogue is longer than the source clip. Without it, motion retiming distributes available frames across the shot. Disable Fit motion to retain the original final-frame hold behavior.
+- **Interpolation:** RIFE synthesizes intermediate frames instead of merely duplicating native frames.
+- **Super resolution:** Real-ESRGAN uses the general x4 model with 128-pixel tiles. Stored enhanced frames are capped at 1920 × 1080. Upscaling cannot recover all missing detail and may introduce artifacts or temporal flicker.
+- **Transitions:** use Export → Apply soft transitions to all shots for short fades through black, or Restore hard cuts.
+
+## Audio and characters
+
+Piper synthesizes dialogue locally using the bundled LJSpeech voice. Additional voices can be installed by placing matching ONNX and ONNX JSON files in the runtime directory and restarting.
+
+Import a transparent character portrait once and reuse its profile across shots. Set its mouth position and width under Character profile. Rhubarb produces mouth cues for the portrait; it does not animate the faces of characters inside generated video footage. Optional character conditioning uses the profile description and, for image generation, its composited reference portrait. Identity consistency is not guaranteed.
+
+Riffusion generates approximately five seconds of audio from a spectrogram, reconstructed in Rust using 32 Griffin Lim iterations. The diffusion stage uses 36 steps. Sound beds loop beneath the shot.
+
+The mixer preserves imported stereo tracks, normalizes source peaks with capped gain and applies a soft limiter targeting approximately −1 dBFS sample peaks. Generated voices and Riffusion tracks are mono sources. Audio is mixed at 24 kHz and converted to 48 kHz stereo AAC at 192 kbps on export; conversion does not restore missing high frequencies.
+
+## Progress and cancellation
+
+Background jobs share a progress window with the current stage, elapsed time, measured completion percentage, stage ETA where available and cancellation.
+
+Wan and Riffusion report denoising steps and sampling speed. Waveform reconstruction, Rhubarb analysis, media conversion, frame enhancement, soundtrack mixing and rendering report measurable work. Media conversion requires a known input duration for percentage estimates. Piper synthesis, model initialization and finalization may only report elapsed time. ETAs cover the current stage rather than the entire pipeline.
+
+## Projects and export
+
+Projects reference local assets. Keep the `workspace` directory, which contains generated takes, logs and `Recovery.kine`. **File → Collect project and media…** creates a separate copy with its linked media for transport.
+
+| Output | Specification |
+| --- | --- |
+| Container | MP4 |
+| Video codec | H.264, CRF 15 |
+| Frame rate | 24 FPS |
+| Resolutions | 960 × 540, 1280 × 720, 1920 × 1080 |
+| Audio | Stereo AAC, 48 kHz, 192 kbps |
+
+Export resolution controls the final composition; it does not independently generate more detail.
+
+| Shortcut | Action |
+| --- | --- |
+| Space | Play / pause |
+| Left / right arrow | Step one frame |
+| Ctrl + S | Save |
+| Ctrl + Z | Undo |
+| Ctrl + Y | Redo |
+
+## Validation
+
+Run unit tests before rebuilding:
+
+~~~powershell
+cargo test --release --locked --offline
+~~~
+
+The executable supports command-line verification modes. Use fresh output directories:
+
+| Mode | Purpose |
+| --- | --- |
+| `--verify` | Speech, mouth cues, project round trip and MP4 export |
+| `--text-test` | Verification plus text to video |
+| `--image-test` | Verification plus image to video |
+| `--showcase` | Full example with Wan, Piper, Rhubarb and Riffusion |
+| `--verify-package` | Reopen and export bundled showcase; check media containment |
+
+Generate the showcase, then package and verify:
+
+~~~powershell
+Start-Process -FilePath .\target\release\kinethera.exe -ArgumentList '--showcase','validation\showcase' -Wait
+.\package.ps1 -Verify
+~~~
+
+The verification scripts check process exit status, result logs and complete audio/video decoding with bundled FFmpeg. Package verification does not regenerate Wan or Riffusion media or independently test the optional neural enhancement engines. To verify without a bundled example, use:
+
+~~~powershell
+.\verify-package.ps1 -SkipShowcase
+~~~
+
+Generated `runtime`, `target`, `dist`, `workspace` and `validation` directories are excluded from Git. A source checkout is not a prebuilt package. Do not delete your existing runtime or workspace when updating.
+
+## Current limitations
+
+- Shot based editing, rather than automatic screenplay to complete movie generation.
+- One background, one portrait, one dialogue track and one sound bed per shot.
+- Shots and media imports are limited to 60 seconds; imported video uses picture only.
+- Last-frame-conditioned continuation may change scene geometry, lighting, identity or movement at segment boundaries.
+- Neural enhancement may introduce artifacts and is optional.
+- Generated audio is limited by the Riffusion spectrogram model and mono synthesis.
+- The latest quality changes require local Windows and GPU validation; performance and visual quality are hardware and prompt dependent.
+
+## Runtime components and licenses
+
+Kinethera runs independent local inference and media processing executables. Review upstream licensing and redistribution terms before distributing bundled binaries or weights.
+
+| Component | Source |
+| --- | --- |
+| Inference | [stable-diffusion.cpp (9e2415c)](https://github.com/leejet/stable-diffusion.cpp/tree/9e2415c), [CUDA terms](https://docs.nvidia.com/cuda/eula/index.html) |
+| Video | [Wan 2.2 TI2V 5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B), [QuantStack GGUF](https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF), [UMT5 GGUF](https://huggingface.co/city96/umt5-xxl-encoder-gguf), [Wan VAE](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged) |
+| Frame interpolation | [RIFE NCNN Vulkan](https://github.com/nihui/rife-ncnn-vulkan/releases/tag/20221029) |
+| Super resolution | [Real-ESRGAN NCNN Vulkan](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) |
+| Sound | [Riffusion v1](https://huggingface.co/riffusion/riffusion-model-v1), [FP16 weights](https://huggingface.co/webui/riffusion-model-v1); CreativeML Open RAIL M |
+| Speech | [Piper](https://github.com/rhasspy/piper/releases/tag/2023.11.14-2), [LJSpeech voice model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/high/MODEL_CARD) |
+| Lip sync | [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync/releases/tag/v1.14.0) |
+| Media | [FFmpeg](https://ffmpeg.org/legal.html); bundled build GPL v3 or later |
+
+See `setup.ps1` and `setup-quality.ps1` for exact download locations and runtime configuration.
