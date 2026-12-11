@@ -2,6 +2,8 @@
 
 **A local AI filmmaking studio built in Rust for Windows.**
 
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
+
 Kinethera combines generative video, neural image enhancement, speech synthesis, lip synchronization, sound generation and timeline editing in one desktop application. Create individual cinematic shots, assemble them into a film, and export the finished production without cloud inference, subscriptions or API keys. Internet access is required for initial setup only.
 
 <img width="1920" height="1032" alt="Kinethera__Local_filmmaking_studio_Qgf0BZpz3J" src="https://github.com/user-attachments/assets/3d37ccab-f2ad-491b-8340-45828d93c5c1" />
@@ -222,6 +224,16 @@ Generated `runtime`, `target`, `dist`, `workspace` and `validation` directories 
 - Neural enhancement may introduce artifacts and is optional.
 - Generated audio is limited by the Riffusion spectrogram model and mono synthesis.
 - The latest quality changes require local Windows and GPU validation; performance and visual quality are hardware and prompt dependent.
+
+## License
+
+Kinethera's original source code is licensed under the [GNU Affero General Public License, version 3](LICENSE) (SPDX: `AGPL-3.0-only`).
+
+You may use Kinethera for personal or commercial filmmaking, modify its source, and redistribute it in accordance with the AGPL. Distribution of covered software requires corresponding source under the applicable license terms. Modified versions that support remote network interaction must also comply with the source offer requirements in section 13.
+
+This license covers Kinethera's original code, not the independent third party models, binaries, dependencies or media used with it. Their respective terms continue to apply. The AGPL does not automatically impose its terms on films generated with Kinethera; rights to generated content depend on the applicable model terms and other rights.
+
+For the full legal terms, see [LICENSE](LICENSE).
 
 ## Runtime components and licenses
 

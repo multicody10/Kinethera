@@ -10,7 +10,7 @@ try {
     Write-KinetheraLog "Preparing package directory: $dest"
     New-Item -ItemType Directory -Force $rt | Out-Null
     Copy-KinetheraFile 'target\release\kinethera.exe' "$dest\Kinethera.exe"
-    foreach ($name in @('README.md','setup.ps1','setup-quality.ps1','verify-package.ps1','script-logging.ps1')) {
+    foreach ($name in @('README.md','LICENSE','setup.ps1','setup-quality.ps1','verify-package.ps1','script-logging.ps1')) {
         Copy-KinetheraFile $name (Join-Path $dest $name)
     }
     Write-KinetheraLog 'Synchronizing inference runtime and model weights'
