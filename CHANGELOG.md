@@ -35,6 +35,8 @@ Initial 0.1.0 development cycle. No GitHub release has been published as of 2026
 
 ### Fixed
 
+- Fixed false native-process failures caused by unavailable exit codes in the PowerShell wrapper; reduced console progress noise and recover checksum-valid completed partial downloads.
+
 - Avoided treating VAE initialization as final decoding.
 - Include third party notices and redistribution status in portable builds.
 - Improved decoding status and structured progress handling.

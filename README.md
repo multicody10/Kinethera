@@ -95,6 +95,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./package.ps1
 
 Setup, optional enhancement installation, packaging and verification print timestamped activity, periodic five-second heartbeats for long external commands, hash checks and archive extraction, and measured copy progress with transfer rate and ETA for large files. Package synchronization skips unchanged files by size and modification timestamp. Each run records its activity and native process output under `logs/`; use these files to diagnose failures. Unmeasurable operations report elapsed time rather than invented completion percentages.
 
+If a previous setup stopped after a download reached 100%, rerun the same setup command. Existing `.part` files with matching SHA-256 are promoted without redownloading. Incomplete files remain available for resume. If checksum validation repeatedly fails, remove only the affected partial file and retry.
+
+The process wrapper captures the actual exit code and keeps complete native stdout/stderr logs while showing concise progress in the console. A model-free PowerShell smoke test is available:
+
+~~~powershell
+.\tests\test-script-logging.ps1
+~~~
+
 ## Make your first film
 
 1. Select **File → New film**, name your project and save it as a `.kine` file.

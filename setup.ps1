@@ -7,9 +7,11 @@ New-Item -ItemType Directory -Force $root | Out-Null
 function Get-KinetheraFile($url,$name,$sha) {
     $dest = Join-Path $root $name
     if (!(Test-Path -LiteralPath $dest)) {
-        Invoke-KinetheraProcess -Label "Downloading $name (resume enabled)" -FilePath (Get-Command curl.exe).Source -Arguments @('-fL','--retry','3','-C','-','-o',"$dest.part",$url) -DownloadPath "$dest.part"
-        if ($sha) { Test-KinetheraHash "$dest.part" $sha }
-        Move-Item -LiteralPath "$dest.part" -Destination $dest -Force
+        if (!(Restore-KinetheraPartial $dest $sha)) {
+            Invoke-KinetheraProcess -Label "Downloading $name (resume enabled)" -FilePath (Get-Command curl.exe).Source -Arguments @('-fL','--retry','3','-C','-','-o',"$dest.part",$url) -DownloadPath "$dest.part"
+            if ($sha) { Test-KinetheraHash "$dest.part" $sha }
+            Move-Item -LiteralPath "$dest.part" -Destination $dest -Force
+        }
         Write-KinetheraLog "Installed $name"
     } else {
         Write-KinetheraLog "Using cached $name"

@@ -13,7 +13,7 @@ try {
     }
     Write-KinetheraLog "Evidence directory: $out"
     Copy-Item -LiteralPath 'Cargo.lock','Cargo.toml','THIRD_PARTY_NOTICES.md' -Destination $out
-    Invoke-KinetheraProcess -Label 'Resolve locked Windows x64 dependency graph' -FilePath (Get-Command cargo.exe).Source -Arguments @('metadata','--format-version','1','--locked','--offline','--filter-platform','x86_64-pc-windows-msvc')
+    Invoke-KinetheraProcess -Label 'Resolve locked Windows x64 dependency graph' -FilePath (Get-Command cargo.exe).Source -Arguments @('metadata','--format-version','1','--locked','--offline','--filter-platform','x86_64-pc-windows-msvc') -QuietOutput
     $prefix = Join-Path $script:KinetheraLogDir ('process-{0:D3}' -f $script:KinetheraCommandIndex)
     $metadataPath = Join-Path $out 'cargo-metadata.json'
     Copy-Item -LiteralPath "$prefix.stdout.log" -Destination $metadataPath
