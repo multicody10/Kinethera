@@ -24,7 +24,8 @@ New-Item -ItemType Directory -Path $root | Out-Null
 try {
     Initialize-KinetheraLog 'test' $root
     $shell = (Get-Command powershell.exe).Source
-    Invoke-KinetheraProcess -Label 'Exit zero' -FilePath $shell -Arguments @('-NoProfile','-Command','[Console]::WriteLine("stdout"); [Console]::Error.WriteLine("stderr"); exit 0')
+    $unexpected = @(Invoke-KinetheraProcess -Label 'Exit zero' -FilePath $shell -Arguments @('-NoProfile','-Command','[Console]::WriteLine("stdout"); [Console]::Error.WriteLine("stderr"); exit 0'))
+    if ($unexpected.Count -ne 0) { throw 'Process wrapper leaked output to the success stream' }
     $prefix = Join-Path $script:KinetheraLogDir 'process-001'
     if ((Get-Content "$prefix.stdout.log" -Raw).Trim() -ne 'stdout') { throw 'stdout was not captured' }
     if ((Get-Content "$prefix.stderr.log" -Raw).Trim() -ne 'stderr') { throw 'stderr was not captured' }

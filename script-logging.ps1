@@ -135,8 +135,8 @@ function Invoke-KinetheraProcess {
         # Capture the real exit code before releasing the process handle. Do
         # not Refresh(), and never silently interpret an unavailable code as 0.
         $exitCode = $process.ExitCode
-        $outTask.GetAwaiter().GetResult()
-        $errTask.GetAwaiter().GetResult()
+        [void]$outTask.GetAwaiter().GetResult()
+        [void]$errTask.GetAwaiter().GetResult()
         $outStream.Flush()
         $errStream.Flush()
         if ($null -eq $exitCode) { throw "${Label}: unable to read native exit code. Logs: $prefix.*.log" }
@@ -164,8 +164,8 @@ function Invoke-KinetheraProcess {
         Write-KinetheraLog "$Label completed ($(Format-KinetheraTime $timer.Elapsed.TotalSeconds))"
     } finally {
         if ($started -and !$process.HasExited) { $process.Kill(); $process.WaitForExit() }
-        if ($outTask) { try { $outTask.GetAwaiter().GetResult() } catch {} }
-        if ($errTask) { try { $errTask.GetAwaiter().GetResult() } catch {} }
+        if ($outTask) { try { [void]$outTask.GetAwaiter().GetResult() } catch {} }
+        if ($errTask) { try { [void]$errTask.GetAwaiter().GetResult() } catch {} }
         if ($outStream) { $outStream.Dispose() }
         if ($errStream) { $errStream.Dispose() }
         $process.Dispose()
