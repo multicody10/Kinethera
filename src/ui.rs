@@ -556,7 +556,7 @@ impl Studio {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("+ Shot").clicked() {
                     let at = self.idx + 1;
-                    self.p.shots.insert(at, Shot::default());
+                    self.p.shots.insert(at, Shot { fade: 0.20, ..Default::default() });
                     self.select(at);
                 }
             });
@@ -735,6 +735,15 @@ impl Studio {
                 ui.colored_label(SUB, "5B   /   Q4_K_M");
             });
         });
+        ui.horizontal_wrapped(|ui| {
+            for (name, quality, frames, steps) in [("Draft", 0, 13, 12), ("Balanced", 1, 25, 30), ("Cinema", 2, 49, 40), ("Maximum", 3, 49, 50)] {
+                if ui.small_button(name).clicked() {
+                    self.video.quality = quality;
+                    self.video.frames = frames;
+                    self.video.steps = steps;
+                }
+            }
+        });
         ComboBox::from_label("Resolution")
             .selected_text(format!(
                 "{} × {}",
@@ -767,6 +776,17 @@ impl Studio {
             ui.checkbox(&mut self.video.cpu,"Use CPU only");
             ui.checkbox(&mut self.video.include_actor,"Condition on the selected character").on_hover_text("Adds the character description. Image mode also includes its portrait in the reference frame.");
         });
+        ui.checkbox(&mut self.video.auto_extend, "AI extend to match dialogue")
+            .on_hover_text("Additional Wan segments are generated from the previous final frame. This can be slow.");
+        ui.add_enabled_ui(self.e.rife_ready(), |ui| {
+            ui.checkbox(&mut self.video.interpolate, "RIFE motion interpolation");
+        });
+        ui.add_enabled_ui(self.e.upscale_ready() && !self.video.cpu, |ui| {
+            ui.checkbox(&mut self.video.upscale, "Real-ESRGAN super resolution");
+        });
+        if !self.e.rife_ready() || !self.e.upscale_ready() {
+            label(ui, "Optional AI enhancement: run setup-quality.ps1.");
+        }
         if !self.e.ready() {
             ui.colored_label(GOLD, "Missing model files. Run setup.ps1.");
         }
@@ -775,15 +795,30 @@ impl Studio {
             let i = self.idx;
             let v = self.video.clone();
             self.launch("Generate video take", move |e, j| {
-                let mut s = p.shots[i].clone();
-                let file = Wan.generate(e, j, &p, i, &v)?;
-                import_video(e, j, &file, &mut s)?;
-                if v.include_actor && v.mode == 1 {
-                    s.actor = None;
-                }
-                Ok(Done::Shot(Box::new(s)))
+                Ok(Done::Shot(Box::new(generate_take(e, j, &p, i, &v)?)))
             });
             self.report("Preparing video generation");
+        }
+        if self.task.is_none() && self.p.shots[self.idx].clip.is_some() {
+            if ui.button("Continue take / fill duration").clicked() {
+                let p = self.p.clone();
+                let mut s = p.shots[self.idx].clone();
+                let v = self.video.clone();
+                let available = s.source_frames.saturating_sub(s.trim);
+                let target = if s.frames > available { s.frames } else { s.frames.saturating_add(v.frames * 2).min(1440) };
+                self.launch("Continue video take", move |e, j| {
+                    continue_take(e, j, &p, &mut s, &v, target)?;
+                    if v.upscale { upscale_take(e, &j.subjob("enhancement")?, &mut s)?; }
+                    Ok(Done::Shot(Box::new(s)))
+                });
+            }
+            if self.task.is_none() && ui.add_enabled(self.e.upscale_ready(), Button::new("Upscale existing take")).clicked() {
+                let mut s = self.p.shots[self.idx].clone();
+                self.launch("Enhance video take", move |e, j| {
+                    upscale_take(e, j, &mut s)?;
+                    Ok(Done::Shot(Box::new(s)))
+                });
+            }
         }
         ui.add_space(4.);
         label(
@@ -804,6 +839,10 @@ impl Studio {
             );
         });
         if s.clip.is_some() {
+            ui.checkbox(&mut s.fit_motion, "Fit motion to longer shots");
+            if s.frames > s.source_frames.saturating_sub(s.trim) {
+                label(ui, "Picture is shorter than shot. Continue take for new motion, or fit motion to retime.");
+            }
             ui.add(
                 Slider::new(&mut s.trim, 0..=s.source_frames.saturating_sub(1)).text("Source in"),
             );
@@ -929,16 +968,22 @@ impl Studio {
             let mut s = self.p.shots[self.idx].clone();
             let model = self.voices.get(self.voice).cloned();
             let speed = self.speed;
+            let film = self.p.clone();
+            let v = self.video.clone();
             self.launch("Synthesize dialogue", move |e, j| {
                 speech(e, j, &mut s, model.as_deref(), None, speed)?;
+                match_dialogue(e, j, &film, &mut s, &v)?;
                 Ok(Done::Shot(Box::new(s)))
             });
         }
         if ui.button("Import recorded dialogue…").clicked() {
             if let Some(p) = choose("audio", false) {
                 let mut s = self.p.shots[self.idx].clone();
+                let film = self.p.clone();
+                let v = self.video.clone();
                 self.launch("Analyze recorded dialogue", move |e, j| {
                     speech(e, j, &mut s, None, Some(&p), 1.)?;
+                    match_dialogue(e, j, &film, &mut s, &v)?;
                     Ok(Done::Shot(Box::new(s)))
                 });
             }
@@ -1005,7 +1050,7 @@ impl Studio {
             if let Some(path) = choose("audio", false) {
                 let mut s = self.p.shots[self.idx].clone();
                 self.launch("Import music or effects", move |e, j| {
-                    s.audio = Some(pcm(e, j, &path)?);
+                    s.audio = Some(music_pcm(e, j, &path)?);
                     Ok(Done::Shot(Box::new(s)))
                 });
             }
@@ -1013,6 +1058,12 @@ impl Studio {
     }
     fn output(&mut self, ui: &mut Ui) {
         section(ui, "Deliver film");
+        if ui.button("Apply soft transitions to all shots").clicked() {
+            for shot in &mut self.p.shots { shot.fade = 0.20; }
+        }
+        if ui.button("Restore hard cuts").clicked() {
+            for shot in &mut self.p.shots { shot.fade = 0.; }
+        }
         label(ui, "Local MP4 export");
         ui.separator();
         ComboBox::from_label("Output size")
@@ -1023,8 +1074,8 @@ impl Studio {
                 }
             });
         for (k, v) in [
-            ("Video", "H.264  /  CRF 17".into()),
-            ("Audio", "AAC  /  128 kbps".into()),
+            ("Video", "H.264  /  CRF 15".into()),
+            ("Audio", "Stereo AAC / 192 kbps".into()),
             ("Frame rate", "24 fps".into()),
             ("Runtime", time(self.p.total())),
             ("Shots", self.p.shots.len().to_string()),

@@ -93,6 +93,14 @@ impl Engine {
         v.sort();
         v
     }
+    pub fn rife_ready(&self) -> bool {
+        self.runtime.join("rife/rife-ncnn-vulkan.exe").is_file()
+            && self.runtime.join("rife/rife-v4.6").is_dir()
+    }
+    pub fn upscale_ready(&self) -> bool {
+        self.runtime.join("realesrgan/realesrgan-ncnn-vulkan.exe").is_file()
+            && self.runtime.join("realesrgan/models/realesrgan-x4plus.param").is_file()
+    }
     pub fn ready(&self) -> bool {
         ["sd-cli.exe", "wan.gguf", "umt5.gguf", "vae.safetensors"]
             .iter()
@@ -283,6 +291,11 @@ impl Job {
     pub fn status(&self, s: impl Into<String>) {
         let _ = self.tx.send(s.into());
     }
+    pub fn subjob(&self, name: &str) -> Result<Self> {
+        let dir = self.dir.join(name);
+        fs::create_dir(&dir)?;
+        Ok(Self { dir, cancel: self.cancel.clone(), tx: self.tx.clone() })
+    }
     pub fn progress(&self, stage: &str, done: usize, total: usize, unit: &str, elapsed: Duration) {
         if total == 0 || done > total {
             return;
@@ -305,7 +318,7 @@ impl Job {
     pub fn run_inference(&self, c: &mut Command, steps: usize) -> Result<()> {
         self.run_inner(c, None, Some(LogMode::Sampling(steps)))
     }
-    fn run_media(&self, c: &mut Command, stage: &'static str) -> Result<()> {
+    pub fn run_media(&self, c: &mut Command, stage: &'static str) -> Result<()> {
         self.run_inner(c, None, Some(LogMode::Media(stage)))
     }
     fn run_inner(&self, c: &mut Command, input: Option<&str>, mode: Option<LogMode>) -> Result<()> {
@@ -383,6 +396,9 @@ pub struct Video {
     pub cpu: bool,
     pub budget: f32,
     pub include_actor: bool,
+    pub interpolate: bool,
+    pub upscale: bool,
+    pub auto_extend: bool,
 }
 impl Default for Video {
     fn default() -> Self {
@@ -390,11 +406,14 @@ impl Default for Video {
             mode: 0,
             quality: 1,
             frames: 25,
-            steps: 20,
+            steps: 30,
             cfg: 5.,
             cpu: false,
             budget: 5.5,
             include_actor: false,
+            interpolate: false,
+            upscale: false,
+            auto_extend: true,
         }
     }
 }
@@ -501,11 +520,11 @@ pub fn import_video(e: &Engine, j: &Job, path: &Path, s: &mut Shot) -> Result<()
             .args([
                 "-an",
                 "-vf",
-                "fps=24,scale='min(iw,1920)':'min(ih,1080)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                "fps=24,scale='min(iw,1920)':'min(ih,1080)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos",
                 "-frames:v",
                 "1440",
                 "-q:v",
-                "2",
+                "1",
                 "-start_number",
                 "0",
             ])
@@ -521,6 +540,207 @@ pub fn import_video(e: &Engine, j: &Job, path: &Path, s: &mut Shot) -> Result<()
     s.camera = 0;
     Ok(())
 }
+
+fn image_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = fs::read_dir(dir)?.filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "png" || x == "jpg"))
+        .collect::<Vec<_>>();
+    files.sort();
+    ensure!(!files.is_empty(), "Enhancement produced no frames");
+    Ok(files)
+}
+
+fn normalize_frames(job: &Job, input: &Path, output: &Path) -> Result<usize> {
+    let files = image_files(input)?;
+    fs::create_dir(output)?;
+    let started = Instant::now();
+    for (i, path) in files.iter().enumerate() {
+        job.check()?;
+        let img = crate::render::read_image(path)?;
+        let img = if img.width() > 1920 || img.height() > 1080 {
+            img.resize(1920, 1080, image::imageops::FilterType::Lanczos3)
+        } else { img };
+        let mut out = File::create(output.join(format!("{i:05}.jpg")))?;
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 97)
+            .encode_image(&img)?;
+        if i % 4 == 0 || i + 1 == files.len() {
+            job.progress("Preparing enhanced frames", i + 1, files.len(), "frames", started.elapsed());
+        }
+    }
+    Ok(files.len())
+}
+
+pub fn upscale_take(e: &Engine, j: &Job, s: &mut Shot) -> Result<()> {
+    ensure!(e.upscale_ready(), "Install optional Real-ESRGAN via setup-quality.ps1");
+    let src = s.clip.as_ref().context("Generate or import a video first")?;
+    let output = j.dir.join("upscaled");
+    fs::create_dir(&output)?;
+    j.status("Real-ESRGAN neural super resolution");
+    let root = e.runtime.join("realesrgan");
+    let mut cmd = command(root.join("realesrgan-ncnn-vulkan.exe"));
+    cmd.current_dir(&root).arg("-i").arg(src).arg("-o").arg(&output)
+        .arg("-m").arg(root.join("models"))
+        .args(["-n", "realesrgan-x4plus", "-s", "4", "-t", "128", "-j", "1:1:1", "-f", "png"]);
+    j.run(&mut cmd, None)?;
+    let dest = j.dir.join("enhanced-frames");
+    let count = normalize_frames(j, &output, &dest)?;
+    ensure!(count == s.source_frames, "Upscaler returned an unexpected frame count");
+    s.clip = Some(dest);
+    Ok(())
+}
+
+fn import_generated(e: &Engine, j: &Job, path: &Path, s: &mut Shot, v: &Video) -> Result<()> {
+    if !v.interpolate {
+        return import_video(e, j, path, s);
+    }
+    ensure!(e.rife_ready(), "Install optional RIFE via setup-quality.ps1");
+    let raw = j.dir.join("native-frames");
+    fs::create_dir(&raw)?;
+    j.status("Extracting native video frames");
+    j.run_media(
+        e.ffmpeg().args(["-loglevel", "info", "-nostats", "-progress", "pipe:1"])
+            .arg("-i").arg(path).args(["-an", "-vf", "fps=12", "-start_number", "0"])
+            .arg(raw.join("%05d.png")), "Extracting native frames")?;
+    let n = image_files(&raw)?.len();
+    ensure!(n >= 2, "RIFE needs at least two native frames");
+    let output = j.dir.join("interpolated");
+    fs::create_dir(&output)?;
+    let root = e.runtime.join("rife");
+    j.status("RIFE neural frame interpolation");
+    let mut cmd = command(root.join("rife-ncnn-vulkan.exe"));
+    cmd.current_dir(&root).arg("-i").arg(&raw).arg("-o").arg(&output)
+        .arg("-m").arg(root.join("rife-v4.6"))
+        .arg("-n").arg((n * 2).to_string())
+        .args(["-j", "1:1:1", "-f", "%08d.png"]);
+    if v.cpu { cmd.args(["-g", "-1"]); }
+    j.run(&mut cmd, None)?;
+    let dest = j.dir.join("frames");
+    let count = normalize_frames(j, &output, &dest)?;
+    ensure!(count == n * 2, "Interpolator returned an unexpected frame count");
+    s.clip = Some(dest);
+    s.source_frames = count;
+    s.frames = count;
+    s.trim = 0;
+    s.camera = 0;
+    Ok(())
+}
+
+pub fn dialogue_frames(s: &Shot) -> Result<usize> {
+    let Some(path) = &s.voice else { return Ok(0) };
+    let wav = hound::WavReader::open(path)?;
+    Ok(((wav.duration() as f64 / wav.spec().sample_rate as f64 + s.offset as f64)
+        * FPS as f64).ceil().min(1440.0) as usize)
+}
+
+// Extend using a fresh Wan image-conditioned segment at each boundary. The
+// source take remains immutable; only publish a replacement after all segments succeed.
+pub fn continue_take(e: &Engine, j: &Job, film: &Film, s: &mut Shot, v: &Video, target: usize) -> Result<()> {
+    let target = target.clamp(1, 1440);
+    let original = s.clip.clone().context("Generate a take before continuing")?;
+    ensure!(!s.prompt.trim().is_empty(), "A continuation requires a video prompt");
+    let start = s.trim.min(s.source_frames.saturating_sub(1));
+    let available = s.source_frames.saturating_sub(start);
+    ensure!(available > 0, "Empty source take");
+    if target <= available {
+        s.frames = s.frames.max(target);
+        return Ok(());
+    }
+    let dest = j.dir.join("continued-frames");
+    fs::create_dir(&dest)?;
+    let mut count = 0;
+    let started = Instant::now();
+    for i in start..s.source_frames {
+        j.check()?;
+        fs::copy(original.join(format!("{i:05}.jpg")), dest.join(format!("{count:05}.jpg")))?;
+        count += 1;
+    }
+    while count < target {
+        j.check()?;
+        j.status(format!("Continuing motion / {:.1} of {:.1} seconds", count as f32 / FPS as f32, target as f32 / FPS as f32));
+        let part = j.subjob(&format!("segment-{count}"))?;
+        let mut cfg = v.clone();
+        cfg.mode = 1;
+        cfg.include_actor = false;
+        cfg.upscale = false;
+        let mut reference = s.clone();
+        reference.still = Some(dest.join(format!("{:05}.jpg", count - 1)));
+        reference.clip = None;
+        reference.actor = None;
+        reference.seed = s.seed.wrapping_add(count as u32);
+        if v.include_actor {
+            if let Some(a) = s.actor.and_then(|i| film.cast.get(i)) {
+                reference.prompt.push_str(", ");
+                reference.prompt.push_str(&a.description);
+            }
+        }
+        reference.prompt.push_str(", continuous motion, same scene, consistent composition and lighting");
+        let need = target - count;
+        cfg.frames = [5, 13, 25, 49, 81].into_iter()
+            .find(|n| n * 2 > need).unwrap_or(81).min(v.frames.max(5));
+        let mut context = film.clone();
+        context.shots = vec![reference.clone()];
+        let video = Wan.generate(e, &part, &context, 0, &cfg)?;
+        import_generated(e, &part, &video, &mut reference, &cfg)?;
+        let dir = reference.clip.context("Missing continuation frames")?;
+        ensure!(reference.source_frames > 2, "Continuation returned too few frames");
+        // Drop the first 12 fps source frame (two timeline frames).
+        for i in 2..reference.source_frames {
+            j.check()?;
+            if count >= target { break; }
+            fs::copy(dir.join(format!("{i:05}.jpg")), dest.join(format!("{count:05}.jpg")))?;
+            count += 1;
+        }
+        j.progress("Extending shot", count, target, "frames", started.elapsed());
+    }
+    s.clip = Some(dest);
+    s.source_frames = count;
+    s.trim = 0;
+    s.frames = target;
+    Ok(())
+}
+
+pub fn generate_take(e: &Engine, j: &Job, film: &Film, index: usize, v: &Video) -> Result<Shot> {
+    let mut s = film.shots[index].clone();
+    let wanted = dialogue_frames(&s)?;
+    let base = j.subjob("initial-take")?;
+    let file = Wan.generate(e, &base, film, index, v)?;
+    import_generated(e, &base, &file, &mut s, v)?;
+    if v.include_actor && v.mode == 1 { s.actor = None; }
+    if wanted > s.frames {
+        if v.auto_extend {
+            continue_take(e, j, film, &mut s, v, wanted)?;
+        } else {
+            s.frames = wanted;
+        }
+    }
+    if v.upscale {
+        upscale_take(e, &j.subjob("super-resolution")?, &mut s)?;
+    }
+    Ok(s)
+}
+
+pub fn match_dialogue(e: &Engine, j: &Job, film: &Film, s: &mut Shot, v: &Video) -> Result<()> {
+    let target = dialogue_frames(s)?;
+    let available = s.source_frames.saturating_sub(s.trim);
+    if target > available && s.clip.is_some() && v.auto_extend && e.ready() && !s.prompt.trim().is_empty() {
+        continue_take(e, &j.subjob("dialogue-continuation")?, film, s, v, target)?;
+        if v.upscale { upscale_take(e, &j.subjob("dialogue-upscale")?, s)?; }
+    } else {
+        s.frames = s.frames.max(target);
+    }
+    Ok(())
+}
+
+pub fn music_pcm(e: &Engine, j: &Job, src: &Path) -> Result<PathBuf> {
+    let wav = j.dir.join("music.wav");
+    j.status("Converting stereo soundtrack");
+    j.run_media(e.ffmpeg().args(["-loglevel", "info", "-nostats", "-progress", "pipe:1"])
+        .arg("-i").arg(src).args(["-vn", "-t", "60", "-ac", "2", "-ar", "24000", "-c:a", "pcm_s16le"])
+        .arg(&wav), "Converting stereo soundtrack")?;
+    Ok(wav)
+}
+
 pub fn pcm(e: &Engine, j: &Job, src: &Path) -> Result<PathBuf> {
     let wav = j.dir.join("sound.wav");
     j.status("Converting audio to PCM");

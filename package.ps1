@@ -7,12 +7,17 @@ $dest = Join-Path $PSScriptRoot 'dist\Kinethera'
 $rt = Join-Path $dest 'runtime'
 New-Item -ItemType Directory -Force $rt | Out-Null
 Copy-Item -LiteralPath target\release\kinethera.exe -Destination "$dest\Kinethera.exe" -Force
-Copy-Item -LiteralPath README.md,setup.ps1,verify-package.ps1 -Destination $dest -Force
+Copy-Item -LiteralPath README.md,setup.ps1,setup-quality.ps1,verify-package.ps1 -Destination $dest -Force
 foreach ($pattern in @('*.dll','*.txt','sd-cli.exe','*.gguf','*.safetensors','ljspeech.onnx*')) {
     Get-ChildItem -Path "runtime\$pattern" -File | Copy-Item -Destination $rt -Force
 }
 foreach ($folder in @('piper','Rhubarb-Lip-Sync-1.14.0-Windows')) {
     Copy-Item -LiteralPath "runtime\$folder" -Destination $rt -Recurse -Force
+}
+foreach ($folder in @('rife','realesrgan')) {
+    if (Test-Path -LiteralPath "runtime\$folder") {
+        Copy-Item -LiteralPath "runtime\$folder" -Destination $rt -Recurse -Force
+    }
 }
 $ffmpeg = (Get-Command ffmpeg.exe).Source
 Copy-Item -LiteralPath $ffmpeg -Destination $rt -Force

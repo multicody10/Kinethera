@@ -14,6 +14,7 @@ use std::{
 // Reconstruct directly at the project rate since the model stops at 10 kHz.
 const N: usize = 4096;
 const HOP: usize = RATE / 100;
+const RECONSTRUCTION_PASSES: usize = 32;
 struct Fourier {
     rev: Vec<usize>,
     roots: Vec<(f32, f32)>,
@@ -114,13 +115,13 @@ fn invert(img: &GrayImage, seed: u32, job: &Job, dest: &Path) -> Result<()> {
     let mut rng = seed.max(1);
     job.status("Reconstructing waveform");
     let started = Instant::now();
-    for pass in 0..16 {
+    for pass in 0..RECONSTRUCTION_PASSES {
         job.check()?;
         accum.fill(0.);
         for col in 0..nx {
             if col % 16 == 0 {
                 job.check()?;
-                job.progress("Reconstructing waveform", pass * nx + col, 16 * nx, "columns", started.elapsed());
+                job.progress("Reconstructing waveform", pass * nx + col, RECONSTRUCTION_PASSES * nx, "columns", started.elapsed());
             }
             let base = col * HOP;
             if pass > 0 {
@@ -156,7 +157,7 @@ fn invert(img: &GrayImage, seed: u32, job: &Job, dest: &Path) -> Result<()> {
             audio[k] = accum[k] / norm[k].max(0.03);
         }
     }
-    job.progress("Reconstructing waveform", 16 * nx, 16 * nx, "columns", started.elapsed());
+    job.progress("Reconstructing waveform", RECONSTRUCTION_PASSES * nx, RECONSTRUCTION_PASSES * nx, "columns", started.elapsed());
     job.check()?;
     job.status("Writing generated audio");
     let audio = &audio[N / 2..N / 2 + (nx - 1) * HOP];
@@ -173,7 +174,7 @@ fn invert(img: &GrayImage, seed: u32, job: &Job, dest: &Path) -> Result<()> {
     )?;
     for (i, &x) in audio.iter().enumerate() {
         let envelope = (i.min(audio.len() - 1 - i) as f32 / 240.).min(1.);
-        out.write_sample((x / peak * 28000. * envelope) as i16)?;
+        out.write_sample((x / peak * 24000. * envelope) as i16)?;
     }
     out.finalize()?;
     Ok(())
@@ -199,7 +200,7 @@ pub fn generate(
             if cpu { "cpu" } else { "cuda0" },
             "--mmap",
             "--steps",
-            "24",
+            "36",
             "--cfg-scale",
             "7",
             "--sampling-method",
@@ -218,7 +219,7 @@ pub fn generate(
     if !cpu {
         cmd.arg("--max-vram").arg(budget.to_string());
     }
-    j.run_inference(&mut cmd, 24)?;
+    j.run_inference(&mut cmd, 36)?;
     let path = j.dir.join("riffusion.wav");
     invert(&image::open(spec)?.into_luma8(), seed, j, &path)?;
     Ok(path)

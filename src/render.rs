@@ -78,7 +78,7 @@ impl Scene {
             _ => 0.5,
         };
         let src = if let Some(dir) = &s.clip {
-            let index = (s.trim + f).min(s.source_frames - 1);
+            let index = s.source_index(f);
             if self.last.as_ref().is_none_or(|v| v.0 != index) {
                 self.last = Some((
                     index,
@@ -95,7 +95,7 @@ impl Scene {
             let cw = ((w as f32 * scale).round() as u32).clamp(1, sw);
             let ch = ((h as f32 * scale).round() as u32).clamp(1, sh);
             let crop = src.view(((sw - cw) as f32 * pan) as u32, (sh - ch) / 2, cw, ch);
-            imageops::resize(&*crop, w, h, FilterType::Triangle)
+            imageops::resize(&*crop, w, h, if w > 768 { FilterType::Lanczos3 } else { FilterType::Triangle })
         } else {
             RgbImage::from_pixel(w, h, image::Rgb([12, 15, 22]))
         };
@@ -185,17 +185,31 @@ fn fade(s: &Shot, t: f32) -> f32 {
         1.
     }
 }
-fn samples(path: Option<&Path>) -> Result<Vec<i16>> {
+fn samples(path: Option<&Path>) -> Result<Vec<[i16; 2]>> {
     let Some(path) = path else { return Ok(vec![]) };
-    let mut r =
-        hound::WavReader::open(path).with_context(|| format!("Cannot read {}", path.display()))?;
-    ensure!(
-        r.spec().sample_rate == RATE as u32 && r.spec().channels == 1,
-        "Use audio import to convert this file"
-    );
-    Ok(r.samples::<i16>()
-        .take(RATE * 60)
-        .collect::<Result<Vec<_>, _>>()?)
+    let mut r = hound::WavReader::open(path).with_context(|| format!("Cannot read {}", path.display()))?;
+    let channels = r.spec().channels;
+    ensure!(r.spec().sample_rate == RATE as u32 && (channels == 1 || channels == 2),
+        "Use audio import to convert this file");
+    let mut input = r.samples::<i16>();
+    let mut out = Vec::new();
+    for _ in 0..RATE * 60 {
+        let Some(left) = input.next() else { break };
+        let left = left?;
+        let right = if channels == 2 { input.next().context("Incomplete stereo sample")?? } else { left };
+        out.push([left, right]);
+    }
+    Ok(out)
+}
+fn limit_sample(x: f32) -> i16 {
+    // Smooth compression above the knee, with -1 dBFS sample peak headroom.
+    let knee = 0.65;
+    let ceiling = 0.89125;
+    let a = x.abs();
+    let level = if a <= knee { a } else {
+        knee + (ceiling - knee) * ((a - knee) / (ceiling - knee)).tanh()
+    };
+    (x.signum() * level * 32767.0) as i16
 }
 pub fn mix(p: &Film, start: usize, path: &Path) -> Result<()> {
     mix_inner(p, start, path, None)
@@ -207,7 +221,7 @@ fn mix_inner(p: &Film, start: usize, path: &Path, job: Option<&Job>) -> Result<(
     let mut w = hound::WavWriter::create(
         path,
         hound::WavSpec {
-            channels: 1,
+            channels: 2,
             sample_rate: RATE as u32,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
@@ -245,9 +259,10 @@ fn mix_inner(p: &Film, start: usize, path: &Path, job: Option<&Job>) -> Result<(
             let t = k as f32 / RATE as f32;
             let tone = |freq: f32| (std::f32::consts::TAU * t * freq).sin();
             let bg = if !music.is_empty() {
-                music[k % music.len()] as f32 / 32768.
+                let frame = music[k % music.len()];
+                [frame[0] as f32 / 32768., frame[1] as f32 / 32768.]
             } else {
-                match s.bed {
+                let value = match s.bed {
                     1 => slow * (0.8 + 0.36 * tone(0.23)) + 0.075 * low,
                     2 => 0.16 * noise + 0.31 * low + if rng % 9000 < 12 { 0.3 } else { 0. },
                     3 => (low * 0.7 + slow * 0.8 + 0.045 * noise) * (0.6 + 0.4 * tone(0.19)),
@@ -259,17 +274,20 @@ fn mix_inner(p: &Film, start: usize, path: &Path, job: Option<&Job>) -> Result<(
                             * (0.72 + 0.28 * tone(0.16))
                     }
                     _ => 0.,
-                }
+                };
+                [value, value]
             };
             let speech = k
                 .checked_sub(offset)
                 .and_then(|i| voice.get(i))
                 .copied()
-                .unwrap_or(0) as f32
-                / 32768.;
+                .unwrap_or([0, 0]);
             let ramp = (k.min(len - k) as f32 / 480.).min(1.) * fade(s, t);
-            let sample = (bg * s.volume + speech * s.gain) * ramp;
-            w.write_sample((sample.clamp(-1., 1.) * 32767.) as i16)?;
+            for channel in 0..2 {
+                let dialogue = speech[channel] as f32 / 32768.;
+                let sample = (bg[channel] * s.volume + dialogue * s.gain) * ramp;
+                w.write_sample(limit_sample(sample))?;
+            }
             written += 1;
         }
         skip = 0;
@@ -318,13 +336,15 @@ pub fn export(e: &Engine, j: &Job, p: &Film, out: &Path) -> Result<()> {
             "-preset",
             "veryfast",
             "-crf",
-            "17",
+            "15",
             "-pix_fmt",
             "yuv420p",
             "-c:a",
             "aac",
             "-b:a",
-            "128k",
+            "192k",
+            "-ar",
+            "48000",
             "-movflags",
             "+faststart",
         ])
@@ -389,10 +409,17 @@ mod tests {
         mix(&p, 0, &path).unwrap();
         let all = samples(Some(&path)).unwrap();
         assert_eq!(all.len(), 96000);
-        assert!(all.iter().any(|x| *x != 0));
+        assert!(all.iter().any(|x| *x != [0, 0]));
         mix(&p, 48, &path).unwrap();
         assert_eq!(samples(Some(&path)).unwrap(), all[48000..]);
         fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn limiter_preserves_headroom() {
+        assert_eq!(limit_sample(0.0), 0);
+        assert!(limit_sample(4.0) <= 29204);
+        assert!(limit_sample(-4.0) >= -29204);
+        assert_eq!(limit_sample(0.5), 16383);
     }
     #[test]
     fn blank_frame() {

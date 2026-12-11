@@ -33,6 +33,8 @@ pub struct Shot {
     pub source_frames: usize,
     pub frames: usize,
     pub trim: usize,
+    #[serde(default = "default_fit_motion")]
+    pub fit_motion: bool,
     pub camera: usize,
     pub zoom: f32,
     pub fade: f32,
@@ -50,18 +52,32 @@ pub struct Shot {
     pub volume: f32,
     pub audio: Option<PathBuf>,
 }
+fn default_fit_motion() -> bool { true }
+impl Shot {
+    pub fn source_index(&self, frame: usize) -> usize {
+        let last = self.source_frames.saturating_sub(1);
+        let start = self.trim.min(last);
+        let available = last - start + 1;
+        if self.fit_motion && self.frames > available && self.frames > 1 {
+            start + frame.min(self.frames - 1) * (available - 1) / (self.frames - 1)
+        } else {
+            start.saturating_add(frame).min(last)
+        }
+    }
+}
 impl Default for Shot {
     fn default() -> Self {
         Self {
             name: "New shot".into(),
             prompt: String::new(),
-            negative: "blurry, artifacts, distorted faces, text, watermark, overexposure".into(),
+            negative: "blurry, low resolution, compression artifacts, flickering, jitter, warped geometry, distorted faces, inconsistent lighting, text, watermark, overexposure".into(),
             seed: 427,
             still: None,
             clip: None,
             source_frames: 0,
             frames: 96,
             trim: 0,
+            fit_motion: true,
             camera: 0,
             zoom: 0.10,
             fade: 0.,
@@ -270,6 +286,15 @@ impl Film {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retiming_spreads_motion_over_dialogue() {
+        let s = Shot { source_frames: 50, frames: 124, trim: 0, ..Default::default() };
+        assert_eq!(s.source_index(0), 0);
+        assert_eq!(s.source_index(62), 24);
+        assert_eq!(s.source_index(123), 49);
+        let s = Shot { fit_motion: false, ..s };
+        assert_eq!(s.source_index(62), 49);
+    }
     #[test]
     fn cuts() {
         let mut p = Film::new();
