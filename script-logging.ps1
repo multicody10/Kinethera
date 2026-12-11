@@ -18,7 +18,7 @@ function Format-KinetheraSize([long]$Bytes) {
     return ('{0:N0} bytes' -f $Bytes)
 }
 function Format-KinetheraTime([double]$Seconds) {
-    $time = [TimeSpan]::FromSeconds([Math]::Max(0, $Seconds))
+    $time = [TimeSpan]::FromSeconds([Math]::Max([double]0, [double]$Seconds))
     return '{0:00}:{1:00}:{2:00}' -f [Math]::Floor($time.TotalHours), $time.Minutes, $time.Seconds
 }
 function Quote-KinetheraArgument([string]$Value) {
@@ -60,7 +60,7 @@ function Format-KinetheraDownload([long]$Bytes, [double]$Rate, [string]$Meter) {
             $eta = " | ETA $($fields[10])"
         }
     }
-    return "$progress$(Format-KinetheraSize $Bytes) downloaded | $(Format-KinetheraSize ([long][Math]::Max(0,$Rate)))/s$eta"
+    return "$progress$(Format-KinetheraSize $Bytes) downloaded | $(Format-KinetheraSize ([long][Math]::Max([double]0, [double]$Rate)))/s$eta"
 }
 function Invoke-KinetheraProcess {
     param([string]$Label, [string]$FilePath, [string[]]$Arguments = @(),
@@ -91,7 +91,7 @@ function Invoke-KinetheraProcess {
     $errTask = $null
     $started = $false
     $lastLines = @{}
-    $lastDownload = 0L
+    [long]$lastDownload = 0
     $lastTime = 0.0
     if ($DownloadPath -and (Test-Path -LiteralPath $DownloadPath)) {
         $lastDownload = (Get-Item -LiteralPath $DownloadPath).Length
@@ -108,7 +108,7 @@ function Invoke-KinetheraProcess {
             $elapsed = $timer.Elapsed.TotalSeconds
             if ($DownloadPath) {
                 $length = if (Test-Path -LiteralPath $DownloadPath) { (Get-Item -LiteralPath $DownloadPath).Length } else { 0L }
-                $rate = [Math]::Max(0, $length - $lastDownload) / [Math]::Max(0.001, $elapsed - $lastTime)
+                $rate = Get-KinetheraTransferRate ($length - $lastDownload) ($elapsed - $lastTime)
                 $meter = @(Get-KinetheraTail $stderr 5 | Where-Object { $_ -match '^\d{1,3}\s+\S+\s+\d{1,3}\s+' } | Select-Object -Last 1)
                 Write-KinetheraLog "$Label | $(Format-KinetheraDownload $length $rate ($meter -join '')) | $(Format-KinetheraTime $elapsed) elapsed"
                 $lastDownload = $length
@@ -217,6 +217,17 @@ function Expand-KinetheraArchive([string]$Path, [string]$Destination) {
         Expand-Archive -LiteralPath $File -DestinationPath $Target -Force
     } @($Path, $Destination) | Out-Null
 }
+function Get-KinetheraTransferRate([long]$Bytes, [double]$Seconds) {
+    return [Math]::Max([long]0, $Bytes) / [Math]::Max([double]0.001, $Seconds)
+}
+function Get-KinetheraCopyProgress([long]$Copied, [long]$Total, [double]$Elapsed) {
+    $rate = Get-KinetheraTransferRate $Copied $Elapsed
+    [pscustomobject]@{
+        Rate = $rate
+        Remaining = [Math]::Max([long]0, ($Total - $Copied)) / [Math]::Max([double]1, [double]$rate)
+        Percent = 100.0 * $Copied / [Math]::Max([long]1, $Total)
+    }
+}
 function Copy-KinetheraFile([string]$Source, [string]$Destination) {
     $sourceFile = Get-Item -LiteralPath $Source -ErrorAction Stop
     $target = [IO.Path]::GetFullPath($Destination)
@@ -233,7 +244,7 @@ function Copy-KinetheraFile([string]$Source, [string]$Destination) {
     $part = "$target.part"
     $inputStream = $null
     $outputStream = $null
-    $copied = 0L
+    [long]$copied = 0
     $lastReport = 0.0
     try {
         $inputStream = [IO.File]::OpenRead($sourceFile.FullName)
@@ -244,12 +255,10 @@ function Copy-KinetheraFile([string]$Source, [string]$Destination) {
             $copied += $count
             $elapsed = $timer.Elapsed.TotalSeconds
             if ($elapsed - $lastReport -ge 3) {
-                $rate = $copied / [Math]::Max(0.001, $elapsed)
-                $remaining = ($sourceFile.Length - $copied) / [Math]::Max(1, $rate)
-                $percent = 100.0 * $copied / [Math]::Max(1, $sourceFile.Length)
-                Write-KinetheraLog ('{0}: {1:N1}% ({2}/{3}), {4}/s, ETA {5}' -f $sourceFile.Name, $percent,
+                $progress = Get-KinetheraCopyProgress $copied $sourceFile.Length $elapsed
+                Write-KinetheraLog ('{0}: {1:N1}% ({2}/{3}), {4}/s, ETA {5}' -f $sourceFile.Name, $progress.Percent,
                     (Format-KinetheraSize $copied), (Format-KinetheraSize $sourceFile.Length),
-                    (Format-KinetheraSize ([long]$rate)), (Format-KinetheraTime $remaining))
+                    (Format-KinetheraSize ([long]$progress.Rate)), (Format-KinetheraTime $progress.Remaining))
                 $lastReport = $elapsed
             }
         }

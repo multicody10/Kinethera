@@ -47,6 +47,28 @@ try {
     if (!(Test-Path -LiteralPath "$dest.part")) { throw 'Incomplete partial was deleted' }
     $line = Format-KinetheraDownload 1048576 524288 '50 2M 50 1M 0 0 512k 0 00:04 00:02 00:02 512k'
     if ($line -notmatch '50%.*ETA 00:02') { throw 'Download formatting failed' }
+    # Exercise the same arithmetic as real packaging, including files and
+    # transfer rates larger than Int32.MaxValue, without allocating giant files.
+    $large = 4211683680L
+    $p = Get-KinetheraCopyProgress ($large / 2) $large 2.5
+    if ([Math]::Abs($p.Percent - 50.0) -gt 0.001 -or [Math]::Abs($p.Remaining - 2.5) -gt 0.001) {
+        throw 'Large file progress calculation failed'
+    }
+    $p = Get-KinetheraCopyProgress $large $large 1.0
+    if ($p.Rate -ne $large -or $p.Percent -ne 100 -or $p.Remaining -ne 0) {
+        throw 'Large file completion calculation failed'
+    }
+    if ((Get-KinetheraTransferRate $large 1.0) -ne $large) { throw 'Large download rate overflow' }
+    if ((Get-KinetheraTransferRate -1 0) -ne 0) { throw 'Negative transfer delta not clamped' }
+    $line = Format-KinetheraDownload $large $large '100 3.92G 100 3.92G 0 0 4G 0 00:01 00:01 00:00 4G'
+    if ($line -notmatch '100%.*GiB') { throw 'Large download formatting failed' }
+    $source = Join-Path $root 'copy-source.bin'
+    $target = Join-Path $root 'copy-target.bin'
+    [IO.File]::WriteAllText($source, 'copy test')
+    Copy-KinetheraFile $source $target
+    Copy-KinetheraFile $source $target
+    if ((Get-FileHash $source).Hash -ne (Get-FileHash $target).Hash) { throw 'Copy verification failed' }
+    if (Test-Path -LiteralPath "$target.part") { throw 'Copy left temporary data' }
     Write-KinetheraLog 'All logging smoke tests passed'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
